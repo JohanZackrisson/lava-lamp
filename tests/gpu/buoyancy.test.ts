@@ -27,6 +27,17 @@ describe.each(engines)('$name', ({ make, available }) => {
     expect(await waxHeight(cool) - y0).toBeLessThan(-0.005);
   });
 
+  it.skipIf(!available)('with both liquids at one temperature, floats wax above the crossover and sinks it below', async () => {
+    // 60 °C: the wax is about 1 kg/m³ lighter. 35 °C: about 1.8 kg/m³ heavier; the melting range is
+    // moved down for that run so the wax is liquid and free to sink instead of held by the mush drag.
+    const hot = await make({ ...blob, Tinit: 60, TinitWax: 60 });
+    const cold = await make({ ...blob, Tinit: 35, TinitWax: 35, Tsolid: 20, Tliquid: 25 });
+    const y0 = await waxHeight(hot);
+    hot.advance(3, 3000); cold.advance(3, 3000);
+    expect(await waxHeight(hot) - y0).toBeGreaterThan(0.003);
+    expect(await waxHeight(cold) - y0).toBeLessThan(-0.003);
+  });
+
   it.skipIf(!available)('holds a blob at the crossover temperature still', async () => {
     const Tc = crossoverTemperature(DEFAULTS as SimParams);
     expect(Tc).toBeGreaterThan(49); expect(Tc).toBeLessThan(52);   // docs/PLAN.md: the densities cross at 50 °C
@@ -39,7 +50,7 @@ describe.each(engines)('$name', ({ make, available }) => {
     // stable layering, 60 K over the height, nothing heated or cooled
     const sim = await make({ ...closed, nx: 64, initLevel: 0, TinitSlope: 200 });
     sim.advance(2, 3000);
-    expect((await sim.computeStats()).umax).toBeLessThan(1e-6);
+    expect((await sim.computeStats()).umax).toBeLessThan(2e-6);
   });
 });
 

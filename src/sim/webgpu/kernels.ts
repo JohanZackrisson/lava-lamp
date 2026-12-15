@@ -193,20 +193,22 @@ const heatAdvectKernel = (axis: Axis): Kernel => {
     bindings: [['grid', 'grid'], ['params', 'params'], ['Ts', 'read'], ['Tstart', 'read'], ['Vel', 'read'], ['Tout', 'write']],
     src: TEMP_AT + `
 fn velAt(f: vec2i) -> f32 { return Vel[${X ? 'f.x + f.y * (grid.nx + 1)' : 'f.x + f.y * grid.nx'}]; }
-fn faceFlux(f: vec2i) -> f32 {
+fn faceFlux(f: vec2i, T0: f32) -> f32 {
   if (f.${along} == 0 || f.${along} == grid.n${along}) { return 0.0; }
   let u = velAt(f); let cr = u * params.dt / grid.h;
   let pos = u > 0.0;
   let Tu = tAt(select(f, f - ${e}, pos)); let Td = tAt(select(f - ${e}, f, pos)); let Tuu = tAt(select(f + ${e}, f - 2 * ${e}, pos));
   let dd = Td - Tu; let du = Tu - Tuu;
   let slope = select(0.0, 2.0 * du * dd / (du + dd), du * dd > 0.0);
-  return cr * (Tu + 0.5 * (1.0 - abs(cr)) * slope);
+  return cr * ((Tu - T0) + 0.5 * (1.0 - abs(cr)) * slope);
 }
+// Writing the update as the sum of cr·(T_face − T_start) makes the flux and dilation terms cancel
+// exactly where T is uniform, whatever the GPU's float shortcuts.
 ` + onGrid(`
   if (c.x >= nx || c.y >= ny) { return; }
   let o = c.x + c.y * nx;
-  let du = velAt(c + ${e}) - velAt(c);
-  Tout[o] = Ts[o] + (faceFlux(c) - faceFlux(c + ${e}) + Tstart[o] * du * params.dt / h);`),
+  let T0 = Tstart[o];
+  Tout[o] = Ts[o] + (faceFlux(c, T0) - faceFlux(c + ${e}, T0));`),
   };
 };
 KERNELS.heatAdvectX = heatAdvectKernel('x');

@@ -126,20 +126,21 @@ const heatAdvectKernel = (axis: Axis) => {
   const e = axis === 'x' ? 'ivec2(1,0)' : 'ivec2(0,1)', along = axis;
   return HEADER + `
 uniform sampler2D tT, tTstart, tVel; uniform float dt;
-float faceFlux(ivec2 f){                                     // through the face below / left of cell f
+float faceFlux(ivec2 f, float T0){                           // through the face below / left of cell f
   if (f.${along}==0 || f.${along}==N.${along}) return 0.0;      // walls
   float u = texelFetch(tVel,f,0).r, cr = u*dt/h;
   bool pos = u > 0.0;
   float Tu = cellAt(tT, pos ? f-${e} : f), Td = cellAt(tT, pos ? f : f-${e}), Tuu = cellAt(tT, pos ? f-2*${e} : f+${e});
   float dd = Td - Tu, du = Tu - Tuu;
   float slope = du*dd > 0.0 ? 2.0*du*dd/(du+dd) : 0.0;     // van Leer limiter
-  return cr*(Tu + 0.5*(1.0-abs(cr))*slope);
+  return cr*((Tu - T0) + 0.5*(1.0-abs(cr))*slope);
 }
+// Writing the update as the sum of cr·(T_face − T_start) makes the flux and dilation terms cancel
+// exactly where T is uniform, whatever the GPU's float shortcuts.
 void main(){
   ivec2 c = ivec2(gl_FragCoord.xy);
-  float du = texelFetch(tVel,c+${e},0).r - texelFetch(tVel,c,0).r;
-  float dT = faceFlux(c) - faceFlux(c+${e}) + texelFetch(tTstart,c,0).r*du*dt/h;
-  o = vec4(texelFetch(tT,c,0).r + dT,0,0,0);
+  float T0 = texelFetch(tTstart,c,0).r;
+  o = vec4(texelFetch(tT,c,0).r + (faceFlux(c,T0) - faceFlux(c+${e},T0)),0,0,0);
 }`;
 };
 
