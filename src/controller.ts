@@ -65,6 +65,8 @@ let fileParams: Partial<SimParams> | null = null;
 export const settings = reactive({
   preset: 'warm' as PresetName,
   rho1: DEFAULTS.rho1, mu1: DEFAULTS.mu1, rho2: DEFAULTS.rho2, mu2: DEFAULTS.mu2, sigma: DEFAULTS.sigma,
+  /** the wax's surface tension falls by this fraction per °C (1/K) */
+  sigmaSlope: DEFAULTS.sigmaSlope,
   /** buoyancy: expansion of the wax and of the liquid (1/K), and the temperature where their
    *  densities cross (°C); the wax density rho1 follows from these */
   beta1: DEFAULTS.beta1, beta2: DEFAULTS.beta2, crossover: crossoverTemperature(DEFAULTS),
@@ -119,7 +121,7 @@ let getCanvas: () => HTMLCanvasElement;
 /** Parameters that may change while the simulation runs. */
 function liveParams(): Partial<SimParams> {
   return {
-    rho1: settings.rho1, mu1: settings.mu1, rho2: settings.rho2, mu2: settings.mu2, sigma: settings.sigma,
+    rho1: settings.rho1, mu1: settings.mu1, rho2: settings.rho2, mu2: settings.mu2, sigma: settings.sigma, sigmaSlope: settings.sigmaSlope,
     beta1: settings.beta1, beta2: settings.beta2,
     wetting: settings.wetting, wallFilm: settings.wallFilm, cfl: settings.cfl, capf: settings.capf,
     lampPower: settings.lampPower, Troom: settings.Troom, hWall: settings.hWall, hCap: settings.hCap, hFan: settings.hFan,
@@ -180,7 +182,7 @@ export function applyPreset(name: PresetName): void {
 /** The controls' values for a set of parameters (the crossover from the densities). */
 function controlsFor(p: SimParams): Partial<typeof settings> {
   return {
-    rho2: p.rho2, mu1: p.mu1, mu2: p.mu2, sigma: p.sigma, wetting: p.wetting, wallFilm: p.wallFilm ?? 0,
+    rho2: p.rho2, mu1: p.mu1, mu2: p.mu2, sigma: p.sigma, sigmaSlope: p.sigmaSlope, wetting: p.wetting, wallFilm: p.wallFilm ?? 0,
     beta1: p.beta1, beta2: p.beta2, crossover: crossoverTemperature(p),
     lampPower: p.lampPower, Troom: p.Troom, hWall: p.hWall, hCap: p.hCap, hFan: p.hFan, L: p.L, H: p.H, nx: p.nx, initLevel: p.initLevel,
     initWaveAmp: p.initWaveAmp ?? 0,
@@ -204,7 +206,7 @@ function useSettings(file: LampSettings, preset: PresetName): void {
 watch(() => [settings.crossover, settings.beta1, settings.beta2, settings.rho2], () => {
   settings.rho1 = waxDensityForCrossover({ ...DEFAULTS, ...settings }, settings.crossover);
 }, { flush: 'sync' });
-watch(() => [settings.beta1, settings.beta2, settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.wetting, settings.wallFilm, settings.cfl, settings.capf,
+watch(() => [settings.beta1, settings.beta2, settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.sigmaSlope, settings.wetting, settings.wallFilm, settings.cfl, settings.capf,
   settings.lampPower, settings.Troom, settings.hWall, settings.hCap, settings.hFan, settings.thermalSpeedup, settings.realConduction, settings.k1, settings.k2, settings.coolZone, settings.coolWhole, settings.heatZone], applyLive);
 // the heated and cooled zones may not overlap: the one moved last pushes the other back
 watch(() => settings.heatZone, v => { if (v + settings.coolZone > 0.95) settings.coolZone = Math.max(0.05, 0.95 - v); }, { flush: 'sync' });

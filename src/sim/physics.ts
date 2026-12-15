@@ -344,6 +344,10 @@ export function viscosityAt(p: SimParams, i: 1 | 2, T: number): number {
 
 /** Interfacial tension at temperature T (N/m). */
 export const sigmaAt = (p: SimParams, T: number): number => p.sigma * Math.max(1 - p.sigmaSlope * (T - p.Tmu), 0.1);
+/** The wax's surface tension (N/m) at the coldest and the hottest of two temperatures (°C). */
+export function tensionRange(p: SimParams, Ta: number, Tb: number): { cold: number; hot: number } {
+  return { cold: sigmaAt(p, Math.min(Ta, Tb)), hot: sigmaAt(p, Math.max(Ta, Tb)) };
+}
 
 /**
  * Heat per unit volume a cell with wax fraction F holds above Troom (J/m³), latent heat of melting

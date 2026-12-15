@@ -292,6 +292,21 @@ describe('wax behaviour', () => {
     expect(viscosityAt(p, 2, 20) / viscosityAt(p, 2, 50)).toBeGreaterThan(1.8);
     expect(sigmaAt(p, 60)).toBeLessThan(sigmaAt(p, 40));
   });
+
+  it('reads out the surface tension at the coldest and hottest temperatures', async () => {
+    const { tensionRange, timeStepLimits } = await import('../../src/sim/physics');
+    const p = { ...DEFAULTS, sigma: 0.01, sigmaSlope: 0.01, Tmu: 50 };
+    const r = tensionRange(p, 60, 30);                  // either order
+    expect(r.cold).toBeCloseTo(0.012, 12);              // 20 °C below 50: +20 %
+    expect(r.hot).toBeCloseTo(0.009, 12);               // 10 °C above: −10 %
+    expect(tensionRange({ ...p, sigmaSlope: 0 }, 30, 60)).toEqual({ cold: 0.01, hot: 0.01 });
+    expect(tensionRange({ ...p, sigmaSlope: 0.03 }, 20, 90).hot).toBeCloseTo(0.001, 12);  // floor: a tenth
+    // the capillary step limit follows the tension live, using its value at the coldest the lamp can get
+    const h = 0.1 / 128, dt = (q: typeof p) => timeStepLimits(q, h, 0).capillary;
+    expect(dt({ ...p, sigma: 0.04 }) / dt(p)).toBeCloseTo(0.5, 6);
+    const steep = { ...p, sigmaSlope: 0.03 }, Tcold = Math.min(p.Troom, p.Tinit) - 5;
+    expect(dt(steep)).toBeCloseTo(Math.sqrt((p.rho1 + p.rho2) / 2 * h ** 3 / (2 * Math.PI * tensionRange(steep, Tcold, 80).cold)) * p.capf, 12);
+  });
 });
 
 describe('snapshots and a warm start', () => {
