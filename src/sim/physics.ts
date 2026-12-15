@@ -14,7 +14,7 @@
 //   - Grid: nx × ny square cells of size h. MAC staggering: F and pressure at cell centres,
 //     u on vertical faces ((nx+1) × ny values), v on horizontal faces (nx × (ny+1) values).
 
-export type InitialInterface = 'flat' | 'drop' | 'layers';
+export type InitialInterface = 'flat' | 'drop' | 'layers' | 'collide';
 
 export interface SimParams {
   L: number; H: number; nx: number;
@@ -31,6 +31,16 @@ export interface SimParams {
    * layer of liquid stays between the wax and the glass, as in a real lamp. 0 turns it off.
    */
   wallFilm: number;
+  /**
+   * Blobs (blobs.ts): how long two blobs must touch before the liquid film between them has
+   * drained and they join (s, scaled by the film's viscosity, the tension and the wax's skin; see
+   * mergeTime). 0: the wax is one field and touching wax joins at once.
+   */
+  filmDrainage: number;
+  /** surfactant on the wax surfaces, 0 (clean) to 1: stretches the film drainage time (mergeTime) */
+  surfactant: number;
+  /** how often the blobs are sorted out (s of simulated time) */
+  blobEvery: number;
   cfl: number; capf: number; mgCyclesStage1: number; mgCyclesStage2: number;
   preSmooth: number; postSmooth: number; coarseSweeps: number;
   /** WebGPU: the multigrid stops at the first level with at most this many cells (≤ SMALL_SOLVE_CELLS) */
@@ -41,6 +51,8 @@ export interface SimParams {
   initTilt: number; initWaveAmp: number; initWaveMode: number; dropR: number;
   /** 'drop': centre of the drop as fractions of the width and the height (default the middle) */
   dropX?: number; dropY?: number;
+  /** 'collide': the drops' temperatures, this much above (lower drop) and below (upper drop) Tinit (K) */
+  collideDT?: number;
   /** 'layers': depth of the wax layer under the cap, as a fraction of the height */
   initTop: number;
   // ---- heat
@@ -124,6 +136,7 @@ export const DEFAULTS: SimParams = {
   sigma: 0.010,                // wax–liquid interfacial tension, lowered by surfactant (N/m)
   wetting: 1,                  // the glycol-water liquid wets the glass; the wax does not
   wallFilm: 0.1,               // enough to lift a drop resting against the glass off it in about 2 s
+  filmDrainage: 1, surfactant: 0.5, blobEvery: 0.1,
   g: 9.81,
 
   // heat (docs/PLAN.md, "Properties" and "Heat source at the bottom and cooling at the top")
@@ -379,7 +392,9 @@ export function initialTemperature(p: SimParams, F: Float32Array, nx: number, ny
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
     const x = (i + 0.5) * h, y = (j + 0.5) * h, f = F[j * nx + i];
     const liquid = p.Tinit + (p.TinitSlope || 0) * y + (p.TinitWave || 0) * Math.cos(k * x);
-    T[j * nx + i] = p.TinitWax === undefined ? liquid : f * p.TinitWax + (1 - f) * liquid;
+    // 'collide': the lower drop warmer (it rises), the upper one cooler (it sinks)
+    const wax = p.init === 'collide' ? p.Tinit + (y < 0.5 * ny * h ? 1 : -1) * (p.collideDT ?? 5) : p.TinitWax;
+    T[j * nx + i] = wax === undefined ? liquid : f * wax + (1 - f) * liquid;
   }
   return T;
 }
@@ -440,13 +455,15 @@ export function initialVolumeFraction(p: SimParams, nx: number, ny: number, h: n
   const S = 64; // sub-samples per cell side for curved interfaces
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
     let v: number;
-    if (p.init === 'drop') {
-      // circular drop of wax, radius dropR, centred at (dropX·L, dropY·Hs), the middle by default
-      const R = p.dropR, cx = (p.dropX ?? 0.5) * L, cy = (p.dropY ?? 0.5) * Hs;
+    if (p.init === 'drop' || p.init === 'collide') {
+      // circular drop of wax, radius dropR, centred at (dropX·L, dropY·Hs), the middle by default;
+      // 'collide': two of them on the centre line, at a quarter and three quarters of the height
+      const R = p.dropR, cx = (p.dropX ?? 0.5) * L;
+      const cys = p.init === 'collide' ? [0.25 * Hs, 0.75 * Hs] : [(p.dropY ?? 0.5) * Hs];
       let inside = 0;
       for (let a = 0; a < S; a++) for (let b = 0; b < S; b++) {
         const x = (i + (a + 0.5) / S) * h, y = (j + (b + 0.5) / S) * h;
-        if ((x - cx) ** 2 + (y - cy) ** 2 < R * R) inside++;
+        if (cys.some(cy => (x - cx) ** 2 + (y - cy) ** 2 < R * R)) inside++;
       }
       v = inside / (S * S);
     } else if (A) {

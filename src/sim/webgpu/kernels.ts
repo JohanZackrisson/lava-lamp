@@ -449,6 +449,50 @@ KERNELS.momentum = {
   bindings: [...MOMENTUM_BINDINGS, ['Ubase', 'read'], ['Uout', 'write'], ['Vbase', 'read'], ['Vout', 'write']],
   src: MOMENTUM_COMMON + fusedOnGrid([MOMENTUM_U, MOMENTUM_V]),
 };
+// blobs: the summed tension of the colours (KERNELS.tension) in place of the single field's
+const blobBody = (src: string, kf: string, tension: string, comp: number) => {
+  if (!src.includes(kf) || !src.includes(tension)) throw new Error('blobBody: kernel changed');
+  return src.replace(kf, '').replace(tension, `var tension = Ten[2 * (i + j * (nx + 1)) + ${comp}] / rho;`);
+};
+const MOMENTUM_U_BLOBS = blobBody(MOMENTUM_U, 'let kf = faceCurvature(K[(i-1) + j * nx], K[i + j * nx]);',
+  'var tension = sigmaAt(0.5 * (Tl + Tr)) * kf * (Fr - Fl) / (h * rho);', 0);
+const MOMENTUM_V_BLOBS = blobBody(MOMENTUM_V, 'let kf = faceCurvature(K[i + (j-1) * nx], K[i + j * nx]);',
+  'let tension = sigmaAt(0.5 * (Tb + Tt)) * kf * (Ft - Fb) / (h * rho);', 1);
+const BLOB_BINDINGS = MOMENTUM_BINDINGS.map(b => (b[0] === 'K' ? ['Ten', 'read'] : b) as Binding);
+KERNELS.momentumUBlobs = { bindings: [...BLOB_BINDINGS, ['Ubase', 'read'], ['Uout', 'write']], src: MOMENTUM_COMMON + onGrid(MOMENTUM_U_BLOBS) };
+KERNELS.momentumVBlobs = { bindings: [...BLOB_BINDINGS, ['Vbase', 'read'], ['Vout', 'write']], src: MOMENTUM_COMMON + onGrid(MOMENTUM_V_BLOBS) };
+KERNELS.momentumBlobs = {
+  bindings: [...BLOB_BINDINGS, ['Ubase', 'read'], ['Uout', 'write'], ['Vbase', 'read'], ['Vout', 'write']],
+  src: MOMENTUM_COMMON + fusedOnGrid([MOMENTUM_U_BLOBS, MOMENTUM_V_BLOBS]),
+};
+
+// ---------- blobs (blobs.ts; see the WebGL kernels) ----------
+KERNELS.sumColours = {
+  bindings: [['grid', 'grid'], ['C0', 'read'], ['C1', 'read'], ['C2', 'read'], ['C3', 'read'], ['Fout', 'write']],
+  src: onGrid(`
+  if (c.x >= nx || c.y >= ny) { return; }
+  let o = c.x + c.y * nx;
+  let a = C0[o]; let b = C1[o]; let d = C2[o]; let e = C3[o];
+  Fout[o] = max(max(max(a, b), max(d, e)), min(((a + b) + d) + e, 1.0));`),
+};
+// one colour's surface tension on the faces, added to Ten (variant.zeroGuess = 1: the first colour,
+// which overwrites); Ten holds (x face, y face) for each node of (nx + 1) × (ny + 1)
+KERNELS.tension = {
+  bindings: [['grid', 'grid'], ['params', 'params'], ['variant', 'variant'], ['Cs', 'read'], ['Ks', 'read4'], ['Ts', 'read'], ['Ten', 'write']],
+  src: `
+fn sigmaAt(T: f32) -> f32 { return params.sigma * max(1.0 - params.wax3.x * (T - params.wax2.y), 0.1); }
+fn faceCurvature(ka: vec4f, kb: vec4f) -> f32 { let w = ka.y + kb.y; return select(0.0, (ka.x * ka.y + kb.x * kb.y) / w, w > 0.0); }
+fn term(a: i32, b: i32) -> f32 {
+  return sigmaAt(0.5 * (Ts[a] + Ts[b])) * faceCurvature(Ks[a], Ks[b]) * (Cs[b] - Cs[a]) / grid.h;
+}
+` + onGrid(`
+  if (c.x > nx || c.y > ny) { return; }
+  let o = c.x + c.y * (nx + 1); let q = c.x + c.y * nx;
+  var s = select(vec2f(Ten[2 * o], Ten[2 * o + 1]), vec2f(0.0), variant.zeroGuess == 1);
+  if (c.x > 0 && c.x < nx && c.y < ny) { s.x += term(q - 1, q); }
+  if (c.y > 0 && c.y < ny && c.x < nx) { s.y += term(q - nx, q); }
+  Ten[2 * o] = s.x; Ten[2 * o + 1] = s.y;`),
+};
 
 // ---------- pressure projection and multigrid ----------
 KERNELS.beta = {       // β on the x and y faces, one dispatch over (nx + 1) × (ny + 1)
@@ -629,7 +673,7 @@ struct View {
   res: vec2f, origin: vec2f,          // canvas size (px); lab position of pixel (0,0)
   scale: f32, X: f32, th: f32, wall: f32,   // metres per pixel; offset and angle (both 0); wall thickness
   L: f32, Hs: f32, pivot: vec2f,
-  nx: i32, ny: i32, mode: i32, _pad: i32,
+  nx: i32, ny: i32, mode: i32, blobs: i32,   // blobs: draw where blobs of different colours meet
   tRange: vec2f, zones: vec2f,        // ends of the heat colour scale (°C); tops of the heated zone and bottom of the cooled one (m)
 };
 @group(0) @binding(0) var<uniform> view: View;
@@ -637,12 +681,18 @@ struct View {
 @group(0) @binding(2) var<storage, read> Ub: array<f32>;
 @group(0) @binding(3) var<storage, read> Vb: array<f32>;
 @group(0) @binding(4) var<storage, read> Tb: array<f32>;
+@group(0) @binding(5) var<storage, read> C0b: array<f32>;
+@group(0) @binding(6) var<storage, read> C1b: array<f32>;
+@group(0) @binding(7) var<storage, read> C2b: array<f32>;
+@group(0) @binding(8) var<storage, read> C3b: array<f32>;
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return vec4f(p * 2.0 - 1.0, 0.0, 1.0); }
 fn Fat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny - 1)); return Fb[q.x + q.y * view.nx]; }
 fn Uat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx, view.ny - 1)); return Ub[q.x + q.y * (view.nx + 1)]; }
 fn Vat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny)); return Vb[q.x + q.y * view.nx]; }
 fn Tat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny - 1)); return Tb[q.x + q.y * view.nx]; }
+fn Cat(c: vec2i) -> vec4f { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny - 1)); let o = q.x + q.y * view.nx;
+  return vec4f(C0b[o], C1b[o], C2b[o], C3b[o]); }
 fn heatColour(t0: f32) -> vec3f {
   let t = clamp(t0, 0.0, 1.0);
   let c0 = vec3f(0.000218, 0.001651, -0.019480); let c1 = vec3f(0.106513, 0.563956, 3.932712);
@@ -663,6 +713,12 @@ fn heatColour(t0: f32) -> vec3f {
   let fw = max(fwidth(f), 1e-4);
   let T = mix(mix(Tat(i), Tat(i + vec2i(1, 0)), fr.x), mix(Tat(i + vec2i(0, 1)), Tat(i + vec2i(1, 1)), fr.x), fr.y);
   let Tw = max(fwidth(T), 1e-6);
+  // blobs: the two largest colours here; where they are equal two blobs meet (see the WebGL shader)
+  let cc = mix(mix(Cat(i), Cat(i + vec2i(1, 0)), fr.x), mix(Cat(i + vec2i(0, 1)), Cat(i + vec2i(1, 1)), fr.x), fr.y);
+  let m1 = max(max(cc.x, cc.y), max(cc.z, cc.w));
+  let m2 = select(select(select(max(max(cc.x, cc.y), cc.z), max(max(cc.x, cc.y), cc.w), cc.z == m1), max(max(cc.x, cc.z), cc.w), cc.y == m1), max(max(cc.y, cc.z), cc.w), cc.x == m1);
+  let dd = m1 - m2; let ddw = max(fwidth(dd), 1e-4);
+  let split = select(0.0, 1.0 - smoothstep(0.5, 1.6, dd / ddw), view.blobs == 1 && m2 > 0.1);
   let L = view.L; let Hs = view.Hs;
   let outside = max(max(-b.x, b.x - L), max(-b.y, b.y - Hs));
   let bg = mix(vec3f(0.04, 0.025, 0.03), vec3f(0.07, 0.045, 0.05), fc.y / view.res.y);
@@ -685,12 +741,13 @@ fn heatColour(t0: f32) -> vec3f {
   let rim = 1.0 - smoothstep(0.5, 3.5, abs(f - 0.5) / fw);
   col = mix(col, vec3f(1.0, 0.72, 0.38), 0.45 * rim * a);
   col = mix(col, vec3f(0.16, 0.05, 0.08), 0.6 * edge);
+  col = mix(col, vec3f(0.16, 0.05, 0.08), 0.75 * split);
   if (view.mode == 3) {
-    let tr = view.tRange;
+    let tr = view.tRange; let every = select(5.0, 1.0, a > 0.5);   // 1 °C isotherms inside the wax
     col = heatColour((T - tr.x) / (tr.y - tr.x));
-    let iso = abs(fract((T - tr.x) / 5.0 + 0.5) - 0.5) * 5.0 / Tw;
+    let iso = abs(fract((T - tr.x) / every + 0.5) - 0.5) * every / Tw;
     col = mix(col, vec3f(1.0), 0.25 * (1.0 - smoothstep(0.5, 1.5, iso)));
-    col = mix(col, vec3f(0.75, 0.95, 1.0), 0.8 * edge);
+    col = mix(col, vec3f(0.75, 0.95, 1.0), 0.8 * max(edge, split));
   } else if (view.mode > 0) {
     let k = vec2i(floor(b / h + 0.5));
     let vort = ((Vat(k) - Vat(k - vec2i(1, 0))) - (Uat(k) - Uat(k - vec2i(0, 1)))) / h;

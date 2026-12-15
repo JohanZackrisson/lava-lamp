@@ -12,6 +12,7 @@ import {
 } from '../physics';
 import type { Field, FieldName, PhaseTiming, ProfileResult, RenderView, SimState, SimStats, Solver } from '../types';
 import { KERNELS, RENDER_WGSL, STRUCTS, WORKGROUP, declareBindings } from './kernels';
+import { BLOB_COLOURS, BlobTracker, totalWax, type BlobCounts } from '../blobs';
 
 interface Level extends LevelSize {
   phi: GPUBuffer; rhs: GPUBuffer; bx: GPUBuffer; by: GPUBuffer;
@@ -33,6 +34,10 @@ interface BindGroups {
   correct: Bound[];
   levels: { redZero: Bound; red: Bound; black: Bound; restrict?: Bound; prolong?: Bound; directSolve?: Bound }[];
   copyF: Bound;
+  /** blobs: per colour its sweeps, copy back, curvature and tension (first colour / later ones) */
+  colours: { sweep: Record<'first' | 'second', Record<'x' | 'y', Bound>>; copy: Bound; curvature: Bound; curvatureFill: Bound; tension: Bound[] }[];
+  sumColours: Bound;
+  momentumBlobs: Bound[][];
   stats: Bound; reduce: Bound[];
   heatStats: Bound; heatReduce: Bound[];
 }
@@ -71,6 +76,11 @@ export class WebGPUSim implements Solver {
   V: GPUBuffer[] = [];
   P!: GPUBuffer;
   K!: GPUBuffer; Kraw!: GPUBuffer;
+  /** blobs: the wax's colours C[k] ([0] current, [1], [2] after the sweeps), and their summed tension on the faces */
+  C: GPUBuffer[][] = [];
+  Ten!: GPUBuffer;
+  blobs!: BlobTracker;
+  private coloursLive = false;
   levels: Level[] = [];
   reduction: ReductionStage[] = [];
   heatReduction: ReductionStage[] = [];
@@ -158,6 +168,9 @@ export class WebGPUSim implements Solver {
     this.U = [B((nx + 1) * ny), B((nx + 1) * ny), B((nx + 1) * ny)];
     this.V = [B(nx * (ny + 1)), B(nx * (ny + 1)), B(nx * (ny + 1))];
     this.K = B(nx * ny * 4); this.Kraw = B(nx * ny * 4);
+    this.C = Array.from({ length: BLOB_COLOURS }, () => [B(nx * ny), B(nx * ny), B(nx * ny)]);
+    this.Ten = B(2 * (nx + 1) * (ny + 1));
+    this.blobs = new BlobTracker(nx, ny);
     this.P = B(nx * ny);
     const sizes = multigridLevels(nx, ny, h, Math.min(p.coarseCells, SMALL_SOLVE_CELLS));
     this.levels = sizes.map((L, l) => {
@@ -186,6 +199,7 @@ export class WebGPUSim implements Solver {
 
     const F0 = initialVolumeFraction(p, nx, ny, h, this.Hs);
     this.dev.queue.writeBuffer(this.F[0], 0, F0);
+    this.setColours(null, F0);
     this.V0 = F0.reduce((a, b) => a + b, 0);
     this.dev.queue.writeBuffer(this.T[0], 0, initialTemperature(p, F0, nx, ny, h));
     this.buildBindGroups();
@@ -201,6 +215,7 @@ export class WebGPUSim implements Solver {
     const f = s.fields, q = this.dev.queue;
     q.writeBuffer(this.F[0], 0, f.F); q.writeBuffer(this.T[0], 0, f.T);
     q.writeBuffer(this.U[0], 0, f.U); q.writeBuffer(this.V[0], 0, f.V); q.writeBuffer(this.P, 0, f.P);
+    this.setColours(f.C ? Array.from({ length: BLOB_COLOURS }, (_, c) => f.C!.subarray(c * f.F.length, (c + 1) * f.F.length)) : null, f.F);
     this.V0 = f.F.reduce((a, b) => a + b, 0);
     this.time = s.time; this.steps = s.steps;
     this.stats = { ...this.stats, vol1: this.V0, vol0: this.V0 };
@@ -267,6 +282,26 @@ export class WebGPUSim implements Solver {
         };
       }),
       copyF: this.bind('copy', { grid, Src: F[2], Dst: F[0] }),
+      colours: this.C.map(Ck => {
+        const cs = (axis: 'x' | 'y', Fs: GPUBuffer, Fout: GPUBuffer): Bound =>
+          this.bind('advect' + axis.toUpperCase(), { grid, params, Fs, Fstart: Ck[0], Vel: axis === 'x' ? U[0] : V[0], Fout });
+        return {
+          sweep: { first: { x: cs('x', Ck[0], Ck[1]), y: cs('y', Ck[0], Ck[1]) }, second: { x: cs('x', Ck[1], Ck[2]), y: cs('y', Ck[1], Ck[2]) } },
+          copy: this.bind('copy', { grid, Src: Ck[2], Dst: Ck[0] }),
+          curvature: this.bind('curvature', { grid, params, Fs: Ck[2], Kout: this.Kraw }),
+          curvatureFill: this.bind('curvatureFill', { grid, Kin: this.Kraw, Kout: this.K }),
+          tension: [this.variants.redZero, this.variants.red].map(variant =>
+            this.bind('tension', { grid, params, variant, Cs: Ck[2], Ks: this.K, Ts: this.T[1], Ten: this.Ten })),
+        };
+      }),
+      sumColours: this.bind('sumColours', { grid, C0: this.C[0][2], C1: this.C[1][2], C2: this.C[2][2], C3: this.C[3][2], Fout: F[2] }),
+      momentumBlobs: [0, 1].map(k => {
+        const [Ueval, Veval] = k ? [U[2], V[2]] : [U[0], V[0]];
+        const common = { grid, params, variant: this.variants.stage[k], U: Ueval, V: Veval, Fs: Fnew, Ten: this.Ten, P: this.P, Ts: this.T[1] };
+        return this.fuseMomentum
+          ? [this.bind('momentumBlobs', { ...common, Ubase: U[0], Uout: U[1], Vbase: V[0], Vout: V[1] })]
+          : [this.bind('momentumUBlobs', { ...common, Ubase: U[0], Uout: U[1] }), this.bind('momentumVBlobs', { ...common, Vbase: V[0], Vout: V[1] })];
+      }),
       stats: this.bind('stats', { grid, params, Fs: F[0], U: U[0], V: V[0], Out: R[0].buf }),
       reduce: R.slice(1).map((S, i) => this.bind('reduce', { red: S.uniform!, In: R[i].buf, Out: S.buf })),
     };
@@ -281,6 +316,39 @@ export class WebGPUSim implements Solver {
   }
 
   maxStableDt(): number { return stableTimeStep(this.p, this.h, this.umax); }
+
+  /** Blobs are on: the wax is carried as separate colours. */
+  get blobsOn(): boolean { return this.p.filmDrainage > 0 && !this.p.freezeF; }
+
+  /** Set the colours, all three buffers of each (null: all the wax F in colour 0). */
+  private setColours(C: Float32Array[] | null, F: Float32Array): void {
+    const n = this.nx * this.ny;
+    for (let c = 0; c < BLOB_COLOURS; c++) {
+      const d = C ? C[c] : c === 0 ? F : new Float32Array(n), data = new Float32Array(d.subarray(0, n));
+      for (const b of this.C[c]) this.dev.queue.writeBuffer(b, 0, data);
+      this.blobs.active[c] = data.some(v => v > 0);
+    }
+    this.coloursLive = true;
+  }
+
+  async readColours(): Promise<Float32Array[]> {
+    const n = this.nx * this.ny;
+    return Promise.all(this.C.map(async b => (await this.readBuffer(b[0])).slice(0, n)));
+  }
+
+  /** The blob bookkeeping (blobs.ts) on the current colours; sends changed colours back. Do not step meanwhile. */
+  async labelBlobs(elapsed: number): Promise<BlobCounts> {
+    if (!this.blobsOn || !this.coloursLive) return this.blobs.counts;
+    const generation = this.generation;
+    const [C, T] = await Promise.all([this.readColours(), this.readBuffer(this.T[0])]);
+    if (generation !== this.generation) return this.blobs.counts;
+    if (this.blobs.update(C, T, this.p, elapsed, this.umax * this.p.blobEvery / this.h)) {
+      const F = totalWax(C, this.nx * this.ny);
+      this.setColours(C, F);
+      this.dev.queue.writeBuffer(this.F[0], 0, F);
+    }
+    return this.blobs.counts;
+  }
   advance(T: number, maxSteps = 64): number { return advanceBy(this, T, maxSteps); }
 
   /** Material constants and the body force at both RK stages; layout of struct Params. */
@@ -308,10 +376,33 @@ export class WebGPUSim implements Solver {
   // ---------- one time step ----------
 
   private encodeInterface(pass: GPUComputePassEncoder, yFirst: boolean): void {
-    const { nx, ny } = this, s = this.bg.sweep;
+    const { nx, ny } = this;
     const [a, b] = yFirst ? ['y', 'x'] as const : ['x', 'y'] as const;
-    this.dispatch(pass, s.first[a], nx, ny);
-    this.dispatch(pass, s.second[b], nx, ny);
+    if (!this.blobsOn) {
+      const s = this.bg.sweep;
+      this.dispatch(pass, s.first[a], nx, ny);
+      this.dispatch(pass, s.second[b], nx, ny);
+      return;
+    }
+    // blobs: each colour in use in two sweeps into C[k][2], and their sum into F[2]
+    this.bg.colours.forEach((c, k) => {
+      if (!this.blobs.active[k]) return;
+      this.dispatch(pass, c.sweep.first[a], nx, ny);
+      this.dispatch(pass, c.sweep.second[b], nx, ny);
+    });
+    this.dispatch(pass, this.bg.sumColours, nx, ny);
+  }
+
+  /** blobs: curvature of each colour in use and the sum of their tensions on the faces, into Ten */
+  private encodeColourTension(pass: GPUComputePassEncoder): void {
+    const { nx, ny } = this;
+    let first = true;
+    this.bg.colours.forEach((c, k) => {
+      if (!this.blobs.active[k]) return;
+      this.dispatch(pass, c.curvature, nx, ny); this.dispatch(pass, c.curvatureFill, nx, ny);
+      this.dispatch(pass, c.tension[first ? 0 : 1], nx + 1, ny + 1);
+      first = false;
+    });
   }
 
   /** T carried in two sweeps, then conducted into T[1] (copied to T[0] at the end of the step). */
@@ -334,10 +425,12 @@ export class WebGPUSim implements Solver {
     const { nx, ny } = this, bg = this.bg, p = this.p;
     this.encodeInterface(pass, this.steps % 2 === 1);
     this.encodeHeat(pass, this.steps % 2 === 1);
-    this.dispatch(pass, bg.curvature, nx, ny); this.dispatch(pass, bg.curvatureFill, nx, ny);
+    const blobs = this.blobsOn;
+    if (blobs) this.encodeColourTension(pass);
+    else { this.dispatch(pass, bg.curvature, nx, ny); this.dispatch(pass, bg.curvatureFill, nx, ny); }
     this.encodeCoefficients(pass);
     for (let k = 0; k < 2; k++) {
-      for (const m of bg.momentum[k]) this.dispatch(pass, m, nx + 1, ny + 1);
+      for (const m of (blobs ? bg.momentumBlobs : bg.momentum)[k]) this.dispatch(pass, m, nx + 1, ny + 1);
       this.dispatch(pass, bg.divergence, nx, ny);
       const cycles = k === 0 ? p.mgCyclesStage1 : p.mgCyclesStage2;
       for (let c = 0; c < cycles; c++) this.encodeVcycle(pass, 0, c === 0);
@@ -345,6 +438,7 @@ export class WebGPUSim implements Solver {
     }
     this.dispatch(pass, bg.copyF, nx, ny);
     this.dispatch(pass, bg.copyT, nx, ny);
+    if (blobs) bg.colours.forEach((c, k) => { if (this.blobs.active[k]) this.dispatch(pass, c.copy, nx, ny); });
   }
 
   private encodeSmooth(pass: GPUComputePassEncoder, l: number, n: number, zeroGuess: boolean): void {
@@ -372,7 +466,17 @@ export class WebGPUSim implements Solver {
 
   step(dt: number): void {
     this.writeParams(dt);
-    const enc = this.dev.createCommandEncoder(), pass = enc.beginComputePass();
+    const enc = this.dev.createCommandEncoder();
+    if (!this.blobsOn) this.coloursLive = false;
+    else if (!this.coloursLive) {
+      // blobs switched on: all the wax into colour 0
+      for (const b of this.C[0]) enc.copyBufferToBuffer(this.F[0], 0, b, 0, b.size);
+      for (const Ck of this.C.slice(1)) for (const b of Ck) enc.clearBuffer(b);
+      this.blobs.active = [true, false, false, false];
+      this.coloursLive = true;
+    }
+    if (this.blobsOn && !this.blobs.active.some(a => a)) enc.clearBuffer(this.Ten);
+    const pass = enc.beginComputePass();
     this.dispatchCount = 0;
     this.encodeStep(pass);
     pass.end();
@@ -517,7 +621,7 @@ export class WebGPUSim implements Solver {
     this.viewUniform = this.buffer(20, UNIFORM());
     this.renderBindGroup = this.dev.createBindGroup({
       layout: this.renderPipeline.getBindGroupLayout(0),
-      entries: [this.viewUniform, this.F[0], this.U[0], this.V[0], this.T[0]].map((buffer, i) => ({ binding: i, resource: { buffer } })),
+      entries: [this.viewUniform, this.F[0], this.U[0], this.V[0], this.T[0], ...this.C.map(c => c[0])].map((buffer, i) => ({ binding: i, resource: { buffer } })),
     });
   }
 
@@ -527,7 +631,7 @@ export class WebGPUSim implements Solver {
     const p = this.p;
     this.dev.queue.writeBuffer(this.viewUniform!, 0, packUniform([
       f(o.res[0]), f(o.res[1]), f(o.view[0]), f(o.view[1]), f(o.view[2]), f(0), f(0), f(o.wall),
-      f(p.L), f(this.Hs), f(p.L / 2), f(this.Hs / 2), this.nx, this.ny, o.mode, 0,
+      f(p.L), f(this.Hs), f(p.L / 2), f(this.Hs / 2), this.nx, this.ny, o.mode, this.blobsOn && this.coloursLive ? 1 : 0,
       f(o.tRange[0]), f(o.tRange[1]), f(heatZoneFraction(p) * this.Hs), f((1 - p.coolZone) * this.Hs)]));
     const enc = this.dev.createCommandEncoder();
     const rp = enc.beginRenderPass({

@@ -1,6 +1,7 @@
 // What the page needs from a solver; implemented by WebGLSim and WebGPUSim.
 
 import type { SimParams } from './physics';
+import type { BlobCounts, BlobTracker } from './blobs';
 
 /** Totals over the whole container, in cell units: vol1 = wax cells now, vol0 = at the start. */
 export interface SimStats {
@@ -47,7 +48,11 @@ export interface ProfileResult {
 
 /** Everything needed to carry on a run later (see state.ts). */
 export type StateField = 'F' | 'T' | 'U' | 'V' | 'P';
-export interface SimState { params: SimParams; time: number; steps: number; fields: Record<StateField, Float32Array<ArrayBuffer>> }
+export interface SimState {
+  params: SimParams; time: number; steps: number;
+  /** C: the wax's colours (blobs.ts), one after the other, if blobs were on */
+  fields: Record<StateField, Float32Array<ArrayBuffer>> & { C?: Float32Array<ArrayBuffer> };
+}
 
 export interface Solver {
   readonly backend: 'webgl2' | 'webgpu';
@@ -70,5 +75,10 @@ export interface Solver {
   computeStats(): SimStats | Promise<SimStats>;
   readField(name: FieldName): Field | Promise<Field>;
   render(view: RenderView): void;
+  /** blobs (blobs.ts): whether they are on, their bookkeeping, one round of it, and the colours */
+  readonly blobsOn: boolean;
+  blobs: BlobTracker;
+  labelBlobs(elapsed: number): BlobCounts | Promise<BlobCounts>;
+  readColours(): Float32Array[] | Promise<Float32Array[]>;
   profile(n?: number): ProfileResult | Promise<ProfileResult>;
 }

@@ -420,6 +420,37 @@ void main(){
   o = vec4((wOld*texelFetch(tVbase,c,0).r + wNew*(v0 + dt*rhs))*rho/(rho + D) - dtProj*gradP, 0,0,0);
 }`;
 
+// ---------- blobs (blobs.ts) ----------
+// The wax fraction from the four colours: their sum, at most 1 unless one colour alone is above 1
+// (so with one colour in use F is exactly that colour).
+SHADERS.sumColours = HEADER + `
+uniform sampler2D tC0, tC1, tC2, tC3;
+void main(){
+  ivec2 c = ivec2(gl_FragCoord.xy);
+  float a = texelFetch(tC0,c,0).r, b = texelFetch(tC1,c,0).r, d = texelFetch(tC2,c,0).r, e = texelFetch(tC3,c,0).r;
+  o = vec4(max(max(max(a,b),max(d,e)), min(((a+b)+d)+e, 1.0)),0,0,0);
+}`;
+
+// Surface tension of one colour on every face, σ(T)·κ_face·(C_b - C_a)/h (N/m³), added to the sum
+// over the colours so far. Output over (nx + 1) × (ny + 1): r = the x face left of node (i, j),
+// g = the y face below it. N is the cell grid.
+SHADERS.tension = HEADER + `
+uniform sampler2D tC, tK, tT, tTen; uniform int accumulate;
+uniform float sigma, sigSlope, Tmu;
+float sigmaAt(float T){ return sigma*max(1.0 - sigSlope*(T - Tmu), 0.1); }
+float faceCurvature(vec4 ka, vec4 kb){ float w = ka.y + kb.y; return w > 0.0 ? (ka.x*ka.y + kb.x*kb.y)/w : 0.0; }
+float term(ivec2 a, ivec2 b){
+  float kf = faceCurvature(texelFetch(tK,a,0), texelFetch(tK,b,0));
+  return sigmaAt(0.5*(texelFetch(tT,a,0).r + texelFetch(tT,b,0).r))*kf*(texelFetch(tC,b,0).r - texelFetch(tC,a,0).r)/h;
+}
+void main(){
+  ivec2 c = ivec2(gl_FragCoord.xy); int i = c.x, j = c.y;
+  vec4 s = accumulate == 1 ? texelFetch(tTen,c,0) : vec4(0);
+  if (i > 0 && i < N.x && j < N.y) s.r += term(ivec2(i-1,j), c);
+  if (j > 0 && j < N.y && i < N.x) s.g += term(ivec2(i,j-1), c);
+  o = s;
+}`;
+
 // ---------- pressure projection and multigrid ----------
 // Solve  div( (1/ρ) grad φ ) = div u*  with the face coefficients β = 1/ρ, then u = u* - β grad φ.
 
@@ -560,6 +591,7 @@ uniform sampler2D tIn; void main(){ o = texelFetch(tIn, ivec2(gl_FragCoord.xy), 
 SHADERS.render = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform sampler2D tF, tU, tV, tT; uniform ivec2 N; uniform float h, L, Hs;
+uniform sampler2D tC0, tC1, tC2, tC3; uniform int blobs;   // the wax's colours (blobs.ts), when in use
 uniform vec2 tRange;                    // temperatures at the two ends of the heat colour scale (°C)
 uniform vec2 res; uniform vec4 view;    // view = (x0, y0, metres per pixel, -)
 uniform float X, th; uniform vec2 pivot; uniform int mode; uniform float wall;
@@ -610,13 +642,26 @@ void main(){
   float rim = 1.0 - smoothstep(0.5, 3.5, abs(f-0.5)/fw);
   col = mix(col, vec3(1.0,0.72,0.38), 0.45*rim*a);       // lighter rim where the wax is thin
   col = mix(col, vec3(0.16,0.05,0.08), 0.6*edge);        // thin dark boundary
+  float split = 0.0;                                     // where two blobs of different colours meet
+  if (blobs == 1) {
+    vec2 q = b/h - 0.5; ivec2 i0 = clamp(ivec2(floor(q)), ivec2(0), N-2); vec2 fq = clamp(q - vec2(i0), 0.0, 1.0);
+    #define BIL(t) mix(mix(texelFetch(t,i0,0).r,texelFetch(t,i0+ivec2(1,0),0).r,fq.x), mix(texelFetch(t,i0+ivec2(0,1),0).r,texelFetch(t,i0+ivec2(1,1),0).r,fq.x), fq.y)
+    vec4 cs = vec4(BIL(tC0), BIL(tC1), BIL(tC2), BIL(tC3));
+    #undef BIL
+    float m1 = max(max(cs.x,cs.y),max(cs.z,cs.w));
+    float m2 = cs.x == m1 ? max(max(cs.y,cs.z),cs.w) : cs.y == m1 ? max(max(cs.x,cs.z),cs.w) : cs.z == m1 ? max(max(cs.x,cs.y),cs.w) : max(max(cs.x,cs.y),cs.z);
+    float dd = m1 - m2;
+    if (m2 > 0.1) split = 1.0 - smoothstep(0.5, 1.6, dd/max(fwidth(dd), 1e-4));
+    col = mix(col, vec3(0.16,0.05,0.08), 0.75*split);
+  }
   if (mode == 3) {
-    // temperature, with isotherms every 5 °C and the wax outline
-    float T = Tbilinear(b);
+    // temperature, with isotherms every 5 °C in the liquid and every 1 °C inside the wax (to show
+    // its cooler skin), and the wax outline
+    float T = Tbilinear(b), every = a > 0.5 ? 1.0 : 5.0;
     col = heatColour((T - tRange.x)/(tRange.y - tRange.x));
-    float iso = abs(fract((T - tRange.x)/5.0 + 0.5) - 0.5)*5.0/max(fwidth(T), 1e-6);
+    float iso = abs(fract((T - tRange.x)/every + 0.5) - 0.5)*every/max(fwidth(T), 1e-6);
     col = mix(col, vec3(1.0), 0.25*(1.0 - smoothstep(0.5, 1.5, iso)));
-    col = mix(col, vec3(0.75,0.95,1.0), 0.8*edge);
+    col = mix(col, vec3(0.75,0.95,1.0), 0.8*max(edge, split));
   } else if (mode > 0) {
     ivec2 k = ivec2(floor(b/h + 0.5));
     float vort = ((V(k) - V(k-ivec2(1,0))) - (U(k) - U(k-ivec2(0,1))))/h;
@@ -640,3 +685,16 @@ void main(){
 
 export const FULLSCREEN_TRIANGLE = `#version 300 es
 void main(){ vec2 p = vec2((gl_VertexID<<1)&2, gl_VertexID&2); gl_Position = vec4(p*2.0-1.0,0,1); }`;
+
+// momentum with the summed tension of the colours (SHADERS.tension) in place of the single field's
+const blobMomentum = (src: string, kf: string, tension: string, ch: string) => {
+  if (!src.includes(kf) || !src.includes(tension)) throw new Error('blobMomentum: kernel changed');
+  return src.replace('uniform sampler2D tU,', 'uniform sampler2D tTen, tU,').replace(kf, '')
+    .replace(tension, `float tension = texelFetch(tTen,c,0).${ch}/rho;`);
+};
+SHADERS.momentumUBlobs = blobMomentum(SHADERS.momentumU,
+  'float kf = faceCurvature(texelFetch(tK,ivec2(i-1,j),0), texelFetch(tK,ivec2(i,j),0));',
+  'float tension = sigmaAt(0.5*(Tl+Tr))*kf*(Fr-Fl)/(h*rho);', 'r');
+SHADERS.momentumVBlobs = blobMomentum(SHADERS.momentumV,
+  'float kf = faceCurvature(texelFetch(tK,ivec2(i,j-1),0), texelFetch(tK,ivec2(i,j),0));',
+  'float tension = sigmaAt(0.5*(Tb+Tt))*kf*(Ft-Fb)/(h*rho);', 'g');

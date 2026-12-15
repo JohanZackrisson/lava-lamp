@@ -22,6 +22,7 @@ import {
 } from '../physics';
 import type { Field, FieldName, ProfileResult, RenderView, SimState, SimStats, Solver } from '../types';
 import { GLKernels, type Texture } from './kernels';
+import { BLOB_COLOURS, BlobTracker, totalWax, type BlobCounts } from '../blobs';
 
 interface Level extends LevelSize {
   phi: [Texture, Texture];   // pressure correction, ping-pong
@@ -56,6 +57,13 @@ export class WebGLSim implements Solver {
   V: Texture[] = [];
   P: Texture[] = [];   // pressure, ping-pong
   K!: Texture; Kraw!: Texture;
+  /** blobs: the wax's colours C[k] (each current, after the first and after the second sweep), and
+   *  the sum of their surface tensions on the faces (ping-pong) */
+  C: Texture[][] = [];
+  Ten: Texture[] = [];
+  blobs!: BlobTracker;
+  /** whether the colours hold the wax now (they are set from F when blobs are switched on) */
+  private coloursLive = false;
   flux!: { x: Texture; y: Texture };
   levels: Level[] = [];
   reduction: Texture[] = [];
@@ -92,6 +100,10 @@ export class WebGLSim implements Solver {
     this.U = three(nx + 1, ny);
     this.V = three(nx, ny + 1);
     this.flux = { x: tex(nx + 1, ny), y: tex(nx, ny + 1) };
+    this.C = Array.from({ length: BLOB_COLOURS }, () => three(nx, ny));
+    this.Ten = [tex(nx + 1, ny + 1, 'RGBA'), tex(nx + 1, ny + 1, 'RGBA')];
+    for (const t of this.C.flat()) k.clear(t);
+    this.blobs = new BlobTracker(nx, ny);
     this.K = tex(nx, ny, 'RGBA');
     this.Kraw = tex(nx, ny, 'RGBA');
     this.P = [tex(nx, ny), tex(nx, ny)];
@@ -104,6 +116,7 @@ export class WebGLSim implements Solver {
 
     const F0 = initialVolumeFraction(p, nx, ny, h, this.Hs);
     k.upload(this.F[0], F0);
+    k.upload(this.C[0][0], F0); this.coloursLive = true;
     this.V0 = F0.reduce((a, b) => a + b, 0);
     k.upload(this.T[0], initialTemperature(p, F0, nx, ny, h));
     this.generation++;
@@ -115,7 +128,8 @@ export class WebGLSim implements Solver {
   loadState(s: SimState): void {
     this.reset(s.params);
     const f = s.fields, k = this.k;
-    k.upload(this.F[0], f.F); k.upload(this.T[0], f.T); k.upload(this.U[0], f.U); k.upload(this.V[0], f.V); k.upload(this.P[0], f.P);
+    k.upload(this.F[0], f.F); k.upload(this.T[0], f.T);
+    this.setColours(f.C ? Array.from({ length: BLOB_COLOURS }, (_, c) => f.C!.subarray(c * f.F.length, (c + 1) * f.F.length)) : null, f.F); k.upload(this.U[0], f.U); k.upload(this.V[0], f.V); k.upload(this.P[0], f.P);
     this.V0 = f.F.reduce((a, b) => a + b, 0);
     this.time = s.time; this.steps = s.steps;
     this.stats = { ...this.stats, vol1: this.V0, vol0: this.V0 };
@@ -125,11 +139,43 @@ export class WebGLSim implements Solver {
   private freeTextures(): void {
     const all = [...this.F, ...this.T, ...this.U, ...this.V, ...this.P, ...this.reduction, ...this.heatReduction,
       ...this.levels.flatMap(L => [...L.phi, L.rhs, L.bx, L.by])];
-    if (this.K) all.push(this.K, this.Kraw, this.flux.x, this.flux.y);
+    if (this.K) all.push(this.K, this.Kraw, this.flux.x, this.flux.y, ...this.C.flat(), ...this.Ten);
     for (const t of all) this.k.deleteTexture(t);
   }
 
   maxStableDt(): number { return stableTimeStep(this.p, this.h, this.umax); }
+
+  /** Blobs are on: the wax is carried as separate colours. */
+  get blobsOn(): boolean { return this.p.filmDrainage > 0 && !this.p.freezeF; }
+
+  /** Set the colours (null: all the wax F in colour 0). */
+  private setColours(C: Float32Array[] | null, F: Float32Array): void {
+    const n = this.nx * this.ny;
+    for (let c = 0; c < BLOB_COLOURS; c++) {
+      const data = C ? C[c] : c === 0 ? F : new Float32Array(n);
+      this.k.upload(this.C[c][0], data.length === n ? data : data.slice(0, n));
+      this.blobs.active[c] = data.some(v => v > 0);
+    }
+    this.coloursLive = true;
+  }
+
+  /** The colours, as one array per colour. */
+  readColours(): Float32Array[] {
+    const n = this.nx * this.ny;
+    return this.C.map(t => { const rgba = this.k.read(t[0]), a = new Float32Array(n); for (let q = 0; q < n; q++) a[q] = rgba[4 * q]; return a; });
+  }
+
+  /** The blob bookkeeping (blobs.ts) on the current colours; sends changed colours back. */
+  labelBlobs(elapsed: number): BlobCounts {
+    if (!this.blobsOn || !this.coloursLive) return this.blobs.counts;
+    const C = this.readColours(), T = this.readField('T').data;
+    if (this.blobs.update(C, T, this.p, elapsed, this.umax * this.p.blobEvery / this.h)) {
+      const F = totalWax(C, this.nx * this.ny);
+      this.setColours(C, F);
+      this.k.upload(this.F[0], F);
+    }
+    return this.blobs.counts;
+  }
   advance(T: number, maxSteps = 64): number { return advanceBy(this, T, maxSteps); }
 
   private get gridSize(): [number, number] { return [this.nx, this.ny]; }
@@ -158,12 +204,17 @@ export class WebGLSim implements Solver {
 
   step(dt: number): void {
     const k = this.k, N = this.gridSize, h = this.h, [U0, U1, U2] = this.U, [V0, V1, V2] = this.V;
-    const yFirst = this.steps % 2 === 1;
-    const Fnew = this.p.freezeF ? this.F[0] : this.advectInterface(dt, yFirst);
+    const yFirst = this.steps % 2 === 1, blobs = this.blobsOn;
+    if (!blobs) this.coloursLive = false;
+    else if (!this.coloursLive) this.setColours(null, this.readField('F').data);
+    const Fnew = this.p.freezeF ? this.F[0] : blobs ? this.advectColours(dt, yFirst) : this.advectInterface(dt, yFirst);
     this.heatStep(dt, yFirst, Fnew);
 
-    k.run('curvature', this.Kraw, { N, h, tF: Fnew, wetting: this.p.wetting });
-    k.run('curvatureFill', this.K, { N, h, tK: this.Kraw });
+    if (blobs) this.colourTension();
+    else {
+      k.run('curvature', this.Kraw, { N, h, tF: Fnew, wetting: this.p.wetting });
+      k.run('curvatureFill', this.K, { N, h, tK: this.Kraw });
+    }
     this.densityCoefficients(Fnew, dt);
 
     // stage 1: u1 = P(u^n + dt R(u^n))
@@ -194,6 +245,42 @@ export class WebGLSim implements Solver {
     return src;
   }
 
+  /** The colours in use, each in two sweeps like F; returns their sum (in a spare F texture). */
+  private advectColours(dt: number, yFirst: boolean): Texture {
+    const k = this.k, N = this.gridSize, h = this.h;
+    this.C.forEach((Ck, c) => {
+      if (!this.blobs.active[c]) return;
+      let src = Ck[0], dst = Ck[1];
+      for (const axis of yFirst ? ['y', 'x'] as const : ['x', 'y'] as const) {
+        const vel = axis === 'x' ? this.U[0] : this.V[0], flux = this.flux[axis], A = axis.toUpperCase();
+        k.run('flux' + A, flux, { N, h, tF: src, tVel: vel, dt });
+        k.run('update' + A, dst, { N, h, tF: src, tFstart: Ck[0], tFlux: flux, tVel: vel, dt });
+        src = dst; dst = Ck[2];
+      }
+      const i = Ck.indexOf(src);
+      [Ck[0], Ck[i]] = [Ck[i], Ck[0]];
+    });
+    const C = this.C, out = this.F[1];
+    k.run('sumColours', out, { N, tC0: C[0][0], tC1: C[1][0], tC2: C[2][0], tC3: C[3][0] });
+    return out;
+  }
+
+  /** Curvature of each colour in use and the sum of their surface tensions on the faces, into Ten[0]. */
+  private colourTension(): void {
+    const k = this.k, N = this.gridSize, h = this.h, p = this.p;
+    let first = true;
+    this.C.forEach((Ck, c) => {
+      if (!this.blobs.active[c]) return;
+      k.run('curvature', this.Kraw, { N, h, tF: Ck[0], wetting: p.wetting });
+      k.run('curvatureFill', this.K, { N, h, tK: this.Kraw });
+      k.run('tension', this.Ten[1], { N, h, tC: Ck[0], tK: this.K, tT: this.T[0], tTen: this.Ten[0], accumulate: first ? 0 : 1,
+        sigma: p.sigma, sigSlope: p.sigmaSlope, Tmu: p.Tmu });
+      this.Ten.reverse();
+      first = false;
+    });
+    if (first) k.clear(this.Ten[0]);
+  }
+
   /** Carry T with the flow (two sweeps T[0] → T[1] → T[2]), then conduct into T[1] and make it current. */
   private heatStep(dt: number, yFirst: boolean, Fnew: Texture): void {
     const k = this.k, N = this.gridSize, h = this.h, [T0, T1, T2] = this.T;
@@ -211,10 +298,11 @@ export class WebGLSim implements Solver {
     const uniforms = {
       N: this.gridSize, h: this.h, tU: s.U, tV: s.V, tUbase: s.Ubase, tVbase: s.Vbase, tF: s.F, tK: this.K, tP: this.P[0], tT: this.T[0],
       wOld: s.wOld, wNew: s.wNew, dt: s.dt, dtProj: s.wNew * s.dt, advect: this.p.noAdvection ? 0 : 1,
-      gEff: f.G, omega: f.thd, alpha: f.thdd, pivot: f.pivot, ...this.material,
+      gEff: f.G, omega: f.thd, alpha: f.thdd, pivot: f.pivot, ...this.material, tTen: this.Ten[0],
     };
-    this.k.run('momentumU', s.Uout, uniforms);
-    this.k.run('momentumV', s.Vout, uniforms);
+    const b = this.blobsOn ? 'Blobs' : '';
+    this.k.run('momentumU' + b, s.Uout, uniforms);
+    this.k.run('momentumV' + b, s.Vout, uniforms);
   }
 
   /** β = 1/(ρ + dt·drag) on the faces of every multigrid level. Depends on F, T and dt, so once per step. */
@@ -352,6 +440,7 @@ export class WebGLSim implements Solver {
       tF: this.F[0], tU: this.U[0], tV: this.V[0], tT: this.T[0], tRange: o.tRange, N: this.gridSize, h: this.h, L: this.p.L, Hs: this.Hs,
       res: o.res, view: [...o.view, 0], X: 0, th: 0, pivot: [this.p.L / 2, this.Hs / 2], mode: o.mode, wall: o.wall,
       zones: [heatZoneFraction(this.p) * this.Hs, (1 - this.p.coolZone) * this.Hs],
+      blobs: this.blobsOn && this.coloursLive ? 1 : 0, tC0: this.C[0][0], tC1: this.C[1][0], tC2: this.C[2][0], tC3: this.C[3][0],
     });
   }
 

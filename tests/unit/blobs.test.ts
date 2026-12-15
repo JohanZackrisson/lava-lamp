@@ -1,0 +1,77 @@
+import { describe, expect, it } from 'vitest';
+import { BlobTracker, mergeTime, totalWax } from '../../src/sim/blobs';
+import { DEFAULTS } from '../../src/sim';
+
+const nx = 40, ny = 40, n = nx * ny;
+const fields = () => [0, 1, 2, 3].map(() => new Float32Array(n));
+/** a disc of wax of colour k, radius r cells, centred at (cx, cy) cells */
+function disc(C: Float32Array[], k: number, cx: number, cy: number, r: number): void {
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    let s = 0;
+    for (let a = 0; a < 8; a++) for (let b = 0; b < 8; b++) if ((i + (a + 0.5) / 8 - cx) ** 2 + (j + (b + 0.5) / 8 - cy) ** 2 < r * r) s++;
+    C[k][i + j * nx] += s / 64;
+  }
+}
+const colourOf = (C: Float32Array[], i: number, j: number) => C.findIndex(c => c[i + j * nx] > 0.5);
+const sum = (a: Float32Array) => a.reduce((s, v) => s + v, 0);
+const warm = new Float32Array(n).fill(DEFAULTS.Tmu);
+
+describe('blob bookkeeping', () => {
+  it('gives a piece that has just pinched off a colour of its own, and leaves far pieces alone', () => {
+    const C = fields();
+    disc(C, 0, 10, 10, 5); disc(C, 0, 21, 10, 5);   // 1 cell apart
+    disc(C, 0, 10, 32, 4);                           // far from both
+    const before = totalWax(C, n), t = new BlobTracker(nx, ny);
+    expect(t.update(C, warm, DEFAULTS, 0.1, 1)).toBe(true);
+    expect(colourOf(C, 10, 10)).toBe(0);
+    expect(colourOf(C, 21, 10)).not.toBe(0);
+    expect(colourOf(C, 10, 32)).toBe(0);
+    expect(t.counts.blobs).toBe(3);
+    // the wax is where it was: only its colour changed
+    const after = totalWax(C, n);
+    for (let q = 0; q < n; q++) expect(after[q]).toBeCloseTo(before[q], 6);
+    expect(t.active).toEqual([true, true, false, false]);
+  });
+
+  it('joins two touching blobs once the film has drained, and counts a contact that ends as a bounce', () => {
+    const p = { ...DEFAULTS, filmDrainage: 1, surfactant: 0 };
+    const C = fields();
+    disc(C, 0, 12, 20, 6); disc(C, 1, 24, 20, 6);   // touching
+    const v0 = sum(C[0]) + sum(C[1]), t = new BlobTracker(nx, ny);
+    for (let k = 0; k < 9; k++) t.update(C, warm, p, 0.1, 1);
+    expect(t.counts.merges).toBe(0);
+    expect(t.counts.contacts).toBe(1);
+    expect(t.counts.longest).toBeCloseTo(0.9, 6);
+    t.update(C, warm, p, 0.1, 1);                     // 1 s of contact
+    expect(t.counts.merges).toBe(1);
+    expect(colourOf(C, 12, 20)).toBe(colourOf(C, 24, 20));
+    expect(sum(C[0]) + sum(C[1])).toBeCloseTo(v0, 3);
+
+    const D = fields();
+    disc(D, 0, 12, 20, 6); disc(D, 1, 24, 20, 6);
+    const u = new BlobTracker(nx, ny);
+    for (let k = 0; k < 5; k++) u.update(D, warm, p, 0.1, 1);
+    D[1].fill(0); disc(D, 1, 30, 20, 6);              // moved apart
+    u.update(D, warm, p, 0.1, 1);
+    expect(u.counts).toMatchObject({ bounces: 1, merges: 0, contacts: 0 });
+  });
+
+  it('takes longer to join cold, skinned blobs', () => {
+    const p = { ...DEFAULTS, filmDrainage: 1, surfactant: 0 };
+    expect(mergeTime(p, p.Tmu)).toBeCloseTo(1, 12);
+    expect(mergeTime({ ...p, filmDrainage: 0 }, p.Tmu)).toBe(0);
+    const half = (p.Tsolid + p.Tliquid) / 2;
+    expect(mergeTime(p, half)).toBeGreaterThan(2);               // half set: at least twice as long
+    expect(mergeTime(p, p.Tsolid - 5)).toBeGreaterThan(20);      // a set skin: 20 times or more
+    expect(mergeTime(p, 60)).toBeLessThan(1);                    // hotter: thinner film
+    expect(mergeTime({ ...p, surfactant: 0.5 }, p.Tmu)).toBeCloseTo(30.25, 9);
+    expect(mergeTime({ ...p, surfactant: 1 }, p.Tmu)).toBeCloseTo(100, 9);
+  });
+
+  it('adds the colours up to the wax fraction', () => {
+    const C = fields();
+    C[0].set([0.3, 1.0000002, 0.6, 0]); C[1].set([0, 0, 0.6, 0.2]);
+    const F = totalWax(C, 4);
+    expect([...F]).toEqual([Math.fround(0.3), Math.fround(1.0000002), 1, Math.fround(0.2)]);
+  });
+});
