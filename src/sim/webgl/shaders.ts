@@ -143,10 +143,11 @@ void main(){
 }`;
 };
 
-// Heat sources and losses at the edges of the grid (W/m² through each boundary face):
-//   bottom: the bulb, q0·exp(-(x - L/2)²/2s²) into the liquid;
-//   sides:  below baseY (inside the base) the bulb's q0 in; above, a loss hWall (plus hFan in the
-//           top third) times (T - Troom);
+// Heat sources and losses:
+//   base:   the bulb, q0·exp(-(x - L/2)²/2s²) W/m³ into every cell inside the base (below baseY,
+//           and always the bottom row);
+//   sides:  below baseY (inside the base) no loss; above, a loss hWall (plus hFan in the
+//           top third) times (T - Troom) (W/m² through the boundary face);
 //   top:    the cap, hCap + hFan.
 // The wall sits half a cell from the cell centre, so the loss uses the conduction across that
 // half cell in series with the outside coefficient: q = hc(T - Troom)/(1 + hc·h/2k).
@@ -185,12 +186,11 @@ float heatLoss(ivec2 c, float T, float k){
   if (c.y == N.y-1) s += robin(hCap+hFan,T,k);
   return s;
 }
-// bulb heat into this cell through its boundary faces (W/m² × number of faces' share)
+// bulb heat absorbed in this cell, times h (W/m³ × h, so it adds to the face fluxes like them)
 float lampFlux(ivec2 c){
-  float q = 0.0;
-  if (c.y == 0) { float x = (float(c.x)+0.5)*h - 0.5*float(N.x)*h; q += q0*exp(-x*x/(2.0*lampS*lampS)); }
-  if ((float(c.y)+0.5)*h < baseY) { if (c.x == 0) q += q0; if (c.x == N.x-1) q += q0; }
-  return q;
+  if (c.y != 0 && (float(c.y)+0.5)*h >= baseY) return 0.0;
+  float x = (float(c.x)+0.5)*h - 0.5*float(N.x)*h;
+  return q0*exp(-x*x/(2.0*lampS*lampS))*h;
 }
 `;
 

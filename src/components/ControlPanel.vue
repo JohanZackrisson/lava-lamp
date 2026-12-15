@@ -99,8 +99,8 @@ function copyProfile() {
       <RangeControl v-model="settings.Troom" label="Room temperature" :min="10" :max="35" :step="0.5" :format="v => v.toFixed(1) + ' °C'" />
       <RangeControl v-model="settings.hFan" label="Extra cooling at the top" :min="0" :max="30" :step="1" :format="v => v.toFixed(0) + ' W/m²K'" />
       <p class="note">
-        Half of the bulb's power heats the liquid, evenly through the bottom and the bottom tenth
-        of the glass, which sits inside the base. Above the base the glass and the cap lose heat to
+        Half of the bulb's power heats the liquid, evenly through the whole bottom tenth of the
+        lamp, which sits inside the base. Above the base the glass and the cap lose heat to
         the room.
       </p>
     </fieldset>

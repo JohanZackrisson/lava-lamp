@@ -6,10 +6,11 @@
 //     liquid 2 is the glycol-water liquid around it.
 //   - F is the volume fraction of wax in a cell: 1 = all wax, 0 = all liquid.
 //   - The container stands still: gravity is the only body force.
-//   - T is the temperature in °C at cell centres. Heat comes in through the bottom (the bulb, a
-//     bell-shaped flux under the centre) and leaves through the side walls and the cap to room
-//     air. The slice is given a nominal depth equal to its width L, so the bulb's power in W
-//     becomes a power per metre of depth (W/m) as the 2D model needs.
+//   - T is the temperature in °C at cell centres. Heat comes in through the whole base region
+//     (the bulb, absorbed through the bottom part of the bottle that sits inside the base) and
+//     leaves through the side walls and the cap to room air. The slice is given a nominal depth
+//     equal to its width L, so the bulb's power in W becomes a power per metre of depth (W/m) as
+//     the 2D model needs.
 //   - Grid: nx × ny square cells of size h. MAC staggering: F and pressure at cell centres,
 //     u on vertical faces ((nx+1) × ny values), v on horizontal faces (nx × (ny+1) values).
 
@@ -64,15 +65,15 @@ export interface SimParams {
   cp1: number; cp2: number;
   /** thermal conductivity of the wax and of the liquid (W/m·K) */
   k1: number; k2: number;
-  /** bulb power (W), the fraction of it that reaches the liquid, and how the heat spreads over the
-   *  bottom (a bell of this standard deviation, as a fraction of L; large = even). The base
-   *  surrounds the bottom of the bottle, so the walls inside it (baseCover) are heated too, with
-   *  the bottom's average flux. */
+  /** bulb power (W), the fraction of it that reaches the liquid, and how the heat spreads across
+   *  the width (a bell of this standard deviation, as a fraction of L; large = even). The base
+   *  surrounds the bottom of the bottle (baseCover), and the heat is absorbed through the whole
+   *  of that region. */
   lampPower: number; lampEff: number; lampWidth: number;
   /** heat transfer coefficients to room air (W/m²·K): side walls (air film plus glass), cap,
    *  and extra cooling on the cap and the top third of the walls (like a fan) */
   hWall: number; hCap: number; hFan: number;
-  /** the bottom part of the walls that sits inside the lamp's base: heated, and losing no heat to the room (fraction of the height) */
+  /** the bottom part of the bottle that sits inside the lamp's base: heated through its whole volume, and losing no heat to the room (fraction of the height) */
   baseCover: number;
   /** debugging: keep the interface fixed */
   freezeF?: boolean;
@@ -232,18 +233,23 @@ export function bodyForcing(p: SimParams, Hs: number): BodyForcing {
 /** Heat the bulb puts into the liquid per metre of depth (W/m). */
 export const heatInput = (p: SimParams): number => p.lampPower * p.lampEff / p.L;
 
+/** Whether cell row j lies inside the lamp's base, where the bulb's heat is absorbed (always the bottom row). */
+export const inBase = (p: SimParams, j: number, ny: number, h: number): boolean =>
+  j === 0 || (j + 0.5) * h < p.baseCover * ny * h;
+
 /**
- * Peak heat flux from the bulb (W/m²). Through the bottom the flux is q0·exp(-(x - L/2)²/2s²);
- * through the side walls inside the base (cells whose centre is below baseCover of the height)
- * it is q0. q0 is chosen so the flux summed over these faces of the grid is exactly heatInput (no
- * heat goes missing to the discretisation).
+ * Peak heat the bulb puts into the liquid per unit volume (W/m³). The base surrounds the bottom
+ * of the bottle and the bulb's heat is absorbed through the whole of that region, not only at its
+ * glass: every cell inside the base (inBase) gets q0·exp(-(x - L/2)²/2s²). With baseCover 0 that
+ * is the bottom row alone, the same as a flux through the bottom. q0 is chosen so the heat summed
+ * over the grid is exactly heatInput (no heat goes missing to the discretisation).
  */
 export function lampPeakFlux(p: SimParams, nx: number, ny: number, h: number): number {
-  const s = p.lampWidth * p.L, baseY = p.baseCover * ny * h;
-  let sum = 0;
-  for (let i = 0; i < nx; i++) sum += Math.exp(-(((i + 0.5) * h - p.L / 2) ** 2) / (2 * s * s)) * h;
-  for (let j = 0; j < ny; j++) if ((j + 0.5) * h < baseY) sum += 2 * h;
-  return heatInput(p) / sum;
+  const s = p.lampWidth * p.L;
+  let row = 0, rows = 0;
+  for (let i = 0; i < nx; i++) row += Math.exp(-(((i + 0.5) * h - p.L / 2) ** 2) / (2 * s * s)) * h * h;
+  for (let j = 0; j < ny; j++) if (inBase(p, j, ny, h)) rows++;
+  return heatInput(p) / (row * rows);
 }
 
 /** Density of the wax (i = 1) or the liquid (i = 2) at temperature T (kg/m³). */

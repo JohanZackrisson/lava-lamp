@@ -26,7 +26,7 @@ struct Params {               // rewritten before every step
   mu2: f32, sigma: f32, rho0: f32, advect: f32,
   stage: array<Stage, 2>,
   wall: vec4f,                // x: wetting of the glass by the liquid
-  heatA: vec4f,               // Troom, q0 (peak lamp flux), lampS (its width, m), baseY (top of the insulated part, m)
+  heatA: vec4f,               // Troom, q0 (peak lamp heat, W/m³), lampS (its width, m), baseY (top of the insulated part, m)
   heatB: vec4f,               // hWall, hCap, hFan, -
   heatC: vec4f,               // k1, k2, rho1·cp1, rho2·cp2
   buoy: vec4f,                // beta1, beta2 (expansion, 1/K), Tref, -
@@ -245,19 +245,13 @@ fn heatLoss(c: vec2i, T: f32, k: f32) -> f32 {
   if (c.y == grid.ny - 1) { s += robin(params.heatB.y + params.heatB.z, T, k); }
   return s;
 }
+// bulb heat absorbed in this cell, times h: every cell inside the base (and the bottom row) gets
+// q0·exp(-(x - L/2)²/2s²) W/m³
 fn lampFlux(c: vec2i) -> f32 {
-  var q = 0.0;
-  let q0 = params.heatA.y;
-  if (c.y == 0) {
-    let x = (f32(c.x) + 0.5) * grid.h - 0.5 * f32(grid.nx) * grid.h;
-    let sd = params.heatA.z;
-    q += q0 * exp(-x * x / (2.0 * sd * sd));
-  }
-  if ((f32(c.y) + 0.5) * grid.h < params.heatA.w) {
-    if (c.x == 0) { q += q0; }
-    if (c.x == grid.nx - 1) { q += q0; }
-  }
-  return q;
+  if (c.y != 0 && (f32(c.y) + 0.5) * grid.h >= params.heatA.w) { return 0.0; }
+  let x = (f32(c.x) + 0.5) * grid.h - 0.5 * f32(grid.nx) * grid.h;
+  let sd = params.heatA.z;
+  return params.heatA.y * exp(-x * x / (2.0 * sd * sd)) * grid.h;
 }
 `;
 KERNELS.heatDiffuse = {

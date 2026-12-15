@@ -7,7 +7,7 @@
         <li>Full incompressible Navier–Stokes for two immiscible liquids, wax and water with glycol, with their own densities and viscosities, under gravity.</li>
         <li>Boundary tracked with geometric volume-of-fluid (PLIC, mixed Youngs-centred normals, Weymouth–Yue conservative split), so each liquid's volume is conserved to round-off.</li>
         <li>Surface tension from height-function curvature with balanced-force CSF; variable-density pressure projection by GPU multigrid; 3rd-order upwind momentum transport, SSP-RK2 time stepping; no-slip walls.</li>
-        <li>Temperature carried by the flow (limited, conservative) and conducted, with the bulb's heat coming in through the bottom and losses through the glass and the cap to the room.</li>
+        <li>Temperature carried by the flow (limited, conservative) and conducted, with the bulb's heat absorbed through the whole base region and losses through the glass and the cap to the room.</li>
         <li>The wax is solid below 40 °C and melts up to 48 °C, taking 200 J/g of latent heat; solid wax stays where it is. Both liquids thin as they warm, and the interfacial tension falls.</li>
         <li>Each liquid's density falls as it warms, the wax's faster (0.068% against 0.057% per °C), so the wax turns lighter than the liquid above about 50 °C.</li>
       </ul>

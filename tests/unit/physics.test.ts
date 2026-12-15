@@ -187,14 +187,19 @@ describe('lava lamp defaults', () => {
 });
 
 describe('heat', () => {
-  it('puts exactly the bulb power times its efficiency, per metre of depth, through the bottom and the walls inside the base', async () => {
+  it('puts exactly the bulb power times its efficiency, per metre of depth, into the whole base', async () => {
     const { lampPeakFlux, heatInput } = await import('../../src/sim/physics');
-    const p = { ...DEFAULTS, lampWidth: 0.15 }, g = gridLayout(p), q0 = lampPeakFlux(p, g.nx, g.ny, g.h), s = p.lampWidth * p.L;
-    let total = 0;
-    for (let i = 0; i < g.nx; i++) total += q0 * Math.exp(-(((i + 0.5) * g.h - p.L / 2) ** 2) / (2 * s * s)) * g.h;
-    for (let j = 0; j < g.ny; j++) if ((j + 0.5) * g.h < p.baseCover * g.Hs) total += 2 * q0 * g.h;   // walls inside the base
-    expect(total).toBeCloseTo(heatInput(p), 9);
-    expect(heatInput(p)).toBeCloseTo(35 * 0.5 / 0.1, 9);
+    for (const baseCover of [0, 0.1]) {
+      const p = { ...DEFAULTS, lampWidth: 0.15, baseCover }, g = gridLayout(p), q0 = lampPeakFlux(p, g.nx, g.ny, g.h), s = p.lampWidth * p.L;
+      let total = 0, rows = 0;
+      for (let j = 0; j < g.ny; j++) if (j === 0 || (j + 0.5) * g.h < p.baseCover * g.Hs) {
+        rows++;
+        for (let i = 0; i < g.nx; i++) total += q0 * Math.exp(-(((i + 0.5) * g.h - p.L / 2) ** 2) / (2 * s * s)) * g.h * g.h;
+      }
+      expect(rows).toBe(baseCover ? Math.round(0.1 * g.ny) : 1);
+      expect(total).toBeCloseTo(heatInput(p), 9);
+    }
+    expect(heatInput(DEFAULTS)).toBeCloseTo(35 * 0.5 / 0.1, 9);
   });
 
   it('limits the time step for explicit conduction', () => {
