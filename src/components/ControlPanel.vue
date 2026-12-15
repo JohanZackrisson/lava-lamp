@@ -2,7 +2,7 @@
 // All controls in the side panel. They edit `settings`; the controller applies the changes.
 import { computed, ref } from 'vue';
 import {
-  PRESETS, applyPreset, hud, loadSnapshotFile, rememberSnapshot, restart, restoreSnapshot, runProfile, saveSnapshotFile,
+  PRESETS, applyPreset, hud, loadSettingsFile, loadSnapshotFile, rememberSnapshot, restart, restoreSnapshot, runProfile, saveSettingsFile, saveSnapshotFile,
   settings, toggleEngine, usingWebGLOnly, type PresetName,
 } from '../controller';
 import { DEFAULTS, buoyancySensitivity, gridLayout, warmEquilibrium, type ViewMode } from '../sim';
@@ -34,6 +34,12 @@ const settlesAt = computed(() => {
 });
 
 const fileInput = ref<HTMLInputElement | null>(null);
+const settingsInput = ref<HTMLInputElement | null>(null);
+function onSettingsFile(e: Event) {
+  const f = (e.target as HTMLInputElement).files?.[0];
+  if (f) loadSettingsFile(f);
+  (e.target as HTMLInputElement).value = '';
+}
 function onFile(e: Event) {
   const f = (e.target as HTMLInputElement).files?.[0];
   if (f) loadSnapshotFile(f);
@@ -56,7 +62,9 @@ function copyProfile() {
     </div>
     <label>Start
       <select :value="settings.preset" style="grid-column:1/-1" @change="applyPreset(($event.target as HTMLSelectElement).value as PresetName)">
-        <option v-for="[name, p] in presets" :key="name" :value="name">{{ p.label }}</option>
+        <template v-for="[name, p] in presets" :key="name">
+          <option v-if="name !== 'loaded' || hud.loadedSettings" :value="name">{{ name === 'loaded' ? hud.loadedSettings : p.label }}</option>
+        </template>
       </select>
     </label>
 
@@ -71,6 +79,11 @@ function copyProfile() {
         <button title="Carry on from a saved file" @click="fileInput?.click()">Load file</button>
       </div>
       <input ref="fileInput" type="file" accept=".json,application/json" hidden @change="onFile" />
+      <div class="row">
+        <button title="Download the current settings, without the state" @click="saveSettingsFile">Save settings</button>
+        <button title="Start a fresh lamp from a settings file" @click="settingsInput?.click()">Load settings</button>
+      </div>
+      <input ref="settingsInput" type="file" accept=".json,application/json" hidden @change="onSettingsFile" />
       <p v-if="hud.snapshot" class="note">{{ hud.snapshot }}</p>
       <p class="note">Warming a lamp up takes hours of simulated time. Remember or save it once it is warm, and carry on from there.</p>
     </fieldset>

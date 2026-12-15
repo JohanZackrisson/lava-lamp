@@ -3,9 +3,11 @@
 // The Vue components only read `settings` / `hud` and call the methods.
 
 import { nextTick, reactive, watch } from 'vue';
-import { DEFAULTS, WebGLSim, WebGPUSim, captureState, crossoverTemperature, waxDensityForCrossover, gridLayout, heatInput, parseState, serializeState, timeStepLimits, warmEquilibrium, type Solver, type SimParams, type ViewMode } from './sim';
+import { DEFAULTS, WebGLSim, WebGPUSim, captureState, crossoverTemperature, waxDensityForCrossover, gridLayout, heatInput, parseSettings, parseState, serializeSettings, serializeState, timeStepLimits, warmEquilibrium, type LampSettings, type Solver, type SimParams, type ViewMode } from './sim';
+import zetaLamp from '../presets/zeta-lamp.json';
+import zetaLampSwapped from '../presets/zeta-lamp-swapped.json';
 
-export type PresetName = 'warm' | 'layers' | 'fast' | 'cold';
+export type PresetName = 'warm' | 'layers' | 'fast' | 'cold' | 'zeta' | 'zetaSwapped' | 'loaded';
 
 /**
  * Starting states:
@@ -25,8 +27,11 @@ export type PresetName = 'warm' | 'layers' | 'fast' | 'cold';
  *         comes back down about once a minute.
  *   cold: a lamp just switched on: everything at room temperature, the wax solid. Warming up
  *         takes an hour or more of simulated time; save a snapshot once it is warm.
+ *   zeta, zetaSwapped: settings files in presets/ (Zeta's lamp, and the same with the wax's and
+ *         the liquid's expansion swapped so warm wax is lighter, as in a real lamp).
+ *   loaded: the settings file loaded last.
  */
-export const PRESETS: Record<PresetName, { label: string; settings?: Partial<PresetSettings>; params?: Partial<PresetParams> }> = {
+export const PRESETS: Record<PresetName, { label: string; settings?: Partial<PresetSettings>; params?: Partial<PresetParams>; file?: LampSettings }> = {
   warm: { label: 'Warmed-up lamp' },
   layers: { label: 'Wax at top and bottom' },
   fast: {
@@ -35,6 +40,9 @@ export const PRESETS: Record<PresetName, { label: string; settings?: Partial<Pre
     params: { Tsolid: 35, Tliquid: 42 },
   },
   cold: { label: 'Cold lamp, just switched on' },
+  zeta: { label: "Zeta's lamp", file: parseSettings(zetaLamp) },
+  zetaSwapped: { label: "Zeta's lamp, real buoyancy", file: parseSettings(zetaLampSwapped) },
+  loaded: { label: 'Loaded settings file' },
 };
 
 /** Controls a preset may set; choosing a preset puts the others back to their defaults. */
@@ -47,6 +55,9 @@ const PRESET_DEFAULTS: PresetSettings = {
 /** Parameters without a control that a preset may change; the others use the defaults. */
 type PresetParams = Pick<SimParams, 'Tsolid' | 'Tliquid'>;
 const presetParams = (): PresetParams => ({ Tsolid: DEFAULTS.Tsolid, Tliquid: DEFAULTS.Tliquid, ...PRESETS[settings.preset].params });
+
+/** The parameters of the settings file behind the current preset, if it comes from one. */
+let fileParams: Partial<SimParams> | null = null;
 
 /** What the controls show. */
 export const settings = reactive({
@@ -93,6 +104,8 @@ export const hud = reactive({
   profiling: false,
   /** what the last snapshot action did */
   snapshot: '',
+  /** name of the settings file loaded last (offered as a start) */
+  loadedSettings: '',
 });
 
 let sim: Solver | null = null;      // deliberately not reactive: it holds GPU objects
@@ -116,8 +129,16 @@ function liveParams(): Partial<SimParams> {
 function allParams(): Partial<SimParams> {
   // ?coarse=N in the address sets the WebGPU coarsest multigrid level size (for profiling)
   const coarse = Number(new URLSearchParams(location.search).get('coarse'));
+  if (fileParams) {
+    // a settings file: its values under the controls (which it has set), everything else from DEFAULTS
+    return {
+      ...DEFAULTS, ...fileParams, ...liveParams(), ...(coarse > 0 ? { coarseCells: coarse } : {}),
+      L: settings.L, H: settings.H, nx: settings.nx, initLevel: settings.initLevel, initWaveAmp: settings.initWaveAmp,
+      TinitWax: fileParams.TinitWax,
+    };
+  }
   return {
-    ...liveParams(), ...(coarse > 0 ? { coarseCells: coarse } : {}), L: settings.L, H: settings.H, nx: settings.nx,
+    ...DEFAULTS, ...liveParams(), ...(coarse > 0 ? { coarseCells: coarse } : {}), L: settings.L, H: settings.H, nx: settings.nx,
     ...presetParams(), ...startTemperatures(),
     init: settings.preset === 'layers' ? 'layers' : 'flat', initLevel: settings.initLevel, initTilt: 0,
     initWaveAmp: settings.preset === 'layers' && !settings.initWaveAmp ? -0.001 : settings.initWaveAmp, initWaveMode: 2,   // -cos(2πx/L): one crest, in the middle
@@ -143,9 +164,36 @@ export function restart(): void {
 }
 
 export function applyPreset(name: PresetName): void {
+  const file = name === 'loaded' ? loadedSettings : PRESETS[name].file;
+  if (file) { useSettings(file, name); return; }
   settings.preset = name;
   loadingSnapshot = true;   // the settings below change with the preset, then one restart
+  if (fileParams) Object.assign(settings, controlsFor(DEFAULTS));   // leaving a settings file: back to the defaults
+  fileParams = null;
   Object.assign(settings, PRESET_DEFAULTS, PRESETS[name].settings);
+  nextTick(() => { loadingSnapshot = false; });
+  restart();
+}
+
+/** The controls' values for a set of parameters (the crossover from the densities). */
+function controlsFor(p: SimParams): Partial<typeof settings> {
+  return {
+    rho2: p.rho2, mu1: p.mu1, mu2: p.mu2, sigma: p.sigma, wetting: p.wetting,
+    beta1: p.beta1, beta2: p.beta2, crossover: crossoverTemperature(p),
+    lampPower: p.lampPower, Troom: p.Troom, hWall: p.hWall, hCap: p.hCap, hFan: p.hFan, L: p.L, H: p.H, nx: p.nx, initLevel: p.initLevel,
+    initWaveAmp: p.initWaveAmp ?? 0,
+    thermalSpeedup: p.thermalSpeedup ?? 1, realConduction: p.realConduction ?? false, k1: p.k1, k2: p.k2,
+    coolZone: p.coolZone ?? 1 / 3, coolWhole: p.coolWhole ?? false, heatZone: p.heatZone ?? p.baseCover,
+    rho1: p.rho1,   // last: exactly the given density, not re-solved from the crossover
+  };
+}
+
+/** Start a fresh lamp from a settings file: its values go to the controls, the rest to the solver. */
+function useSettings(file: LampSettings, preset: PresetName): void {
+  settings.preset = preset;
+  fileParams = file.params;
+  loadingSnapshot = true;
+  Object.assign(settings, controlsFor({ ...DEFAULTS, ...file.params }));
   nextTick(() => { loadingSnapshot = false; });
   restart();
 }
@@ -175,14 +223,7 @@ async function snapshotText(): Promise<string> { return serializeState(await cap
 function useSnapshot(text: string): void {
   const s = parseState(text), p = s.params;
   loadingSnapshot = true;   // the settings below follow the snapshot without restarting
-  Object.assign(settings, {
-    rho2: p.rho2, mu1: p.mu1, mu2: p.mu2, sigma: p.sigma, wetting: p.wetting,
-    beta1: p.beta1, beta2: p.beta2, crossover: crossoverTemperature(p),
-    lampPower: p.lampPower, Troom: p.Troom, hWall: p.hWall, hCap: p.hCap, hFan: p.hFan, L: p.L, H: p.H, nx: p.nx, initLevel: p.initLevel,
-    thermalSpeedup: p.thermalSpeedup ?? 1, realConduction: p.realConduction ?? false, k1: p.k1, k2: p.k2,
-    coolZone: p.coolZone ?? 1 / 3, coolWhole: p.coolWhole ?? false, heatZone: p.heatZone ?? p.baseCover,
-    rho1: p.rho1,   // last: exactly the snapshot's, not re-solved from the crossover
-  });
+  Object.assign(settings, controlsFor(p));
   sim!.loadState(s);
   hud.grid = sim!.nx + ' × ' + sim!.ny;
   nextTick(() => { loadingSnapshot = false; });
@@ -203,6 +244,33 @@ export async function loadSnapshotFile(file: File): Promise<void> {
   if (!sim) return;
   try { useSnapshot(await file.text()); hud.snapshot = 'Loaded ' + file.name; }
   catch (e) { hud.snapshot = 'Could not load: ' + (e as Error).message; }
+}
+
+// ---------- settings files ----------
+// Parameters only, no fields: loading one starts a fresh lamp with them (see sim/settings.ts).
+
+let loadedSettings: LampSettings | null = null;
+
+/** Download the current parameters as a settings file. */
+export function saveSettingsFile(): void {
+  if (!sim) return;
+  const name = `Lamp settings (${PRESETS[settings.preset].label})`;
+  const blob = new Blob([serializeSettings(sim.p, name)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'lava-lamp-settings.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+export async function loadSettingsFile(file: File): Promise<void> {
+  if (!sim) return;
+  try {
+    loadedSettings = parseSettings(await file.text());
+    hud.loadedSettings = loadedSettings.name;
+    useSettings(loadedSettings, 'loaded');
+    hud.snapshot = 'Started from ' + file.name;
+  } catch (e) { hud.snapshot = 'Could not load the settings: ' + (e as Error).message; }
 }
 
 /** Remember the current state in this browser (one slot). */

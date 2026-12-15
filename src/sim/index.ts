@@ -4,3 +4,4 @@ export * from './types';
 export * from './state';
 export { WebGLSim } from './webgl/solver';
 export { WebGPUSim } from './webgpu/solver';
+export * from './settings';
