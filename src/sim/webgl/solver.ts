@@ -126,7 +126,7 @@ export class WebGLSim implements Solver {
     const k = this.k, N = this.gridSize, h = this.h, [U0, U1, U2] = this.U, [V0, V1, V2] = this.V;
     const Fnew = this.p.freezeF ? this.F[0] : this.advectInterface(dt, this.steps % 2 === 1);
 
-    k.run('curvature', this.Kraw, { N, h, tF: Fnew });
+    k.run('curvature', this.Kraw, { N, h, tF: Fnew, wetting: this.p.wetting });
     k.run('curvatureFill', this.K, { N, h, tK: this.Kraw });
     this.densityCoefficients(Fnew);
 
@@ -320,7 +320,7 @@ export class WebGLSim implements Solver {
     try {
       const vof = time(() => this.advectInterface(dt, false));
       const curvature = time(() => {
-        k.run('curvature', this.Kraw, { N, h, tF: this.F[0] });
+        k.run('curvature', this.Kraw, { N, h, tF: this.F[0], wetting: this.p.wetting });
         k.run('curvatureFill', this.K, { N, h, tK: this.Kraw });
       });
       const coefficients = time(() => this.densityCoefficients(this.F[0]));

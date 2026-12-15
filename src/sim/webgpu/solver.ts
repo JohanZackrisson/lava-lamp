@@ -166,7 +166,7 @@ export class WebGPUSim implements Solver {
     this.readBusy = [false, false]; this.nextRead = 0;
 
     this.gridUniform = this.uniform([nx, ny, f(h), f(0), f(p.L / 2), f(this.Hs / 2), f(0), f(0)]);
-    this.paramsUniform = this.buffer(24, UNIFORM());
+    this.paramsUniform = this.buffer(28, UNIFORM());
     const variant = (color: number, zeroGuess: number, stage: number) => this.uniform([color, zeroGuess, stage, 0]);
     this.variants = {
       redZero: variant(0, 1, 0), red: variant(0, 0, 0), black: variant(1, 0, 0),
@@ -212,7 +212,7 @@ export class WebGPUSim implements Solver {
         first: { x: sweep('x', F[0], F[1]), y: sweep('y', F[0], F[1]) },
         second: { x: sweep('x', F[1], F[2]), y: sweep('y', F[1], F[2]) },
       },
-      curvature: this.bind('curvature', { grid, Fs: Fnew, Kout: this.Kraw }),
+      curvature: this.bind('curvature', { grid, params, Fs: Fnew, Kout: this.Kraw }),
       curvatureFill: this.bind('curvatureFill', { grid, Kin: this.Kraw, Kout: this.K }),
       beta: this.bind('beta', { grid, params, Fs: Fnew, BetaX: L0.bx, BetaY: L0.by }),
       coarsenBeta: this.levels.slice(1).map((L, i) =>
@@ -252,13 +252,14 @@ export class WebGPUSim implements Solver {
 
   /** Material constants and the body force at both RK stages; layout of struct Params. */
   private writeParams(dt: number): void {
-    const p = this.p, a = new Float32Array(24);
+    const p = this.p, a = new Float32Array(28);
     a.set([dt, p.rho1, p.rho2, p.mu1, p.mu2, p.sigma, 0.5 * (p.rho1 + p.rho2), p.noAdvection ? 0 : 1]);
     const stages = [[0, 1, dt], [0.5, 0.5, 0.5 * dt]];
     stages.forEach(([wOld, wNew, dtProj], k) => {
       const fo = bodyForcing(p, this.Hs);
       a.set([wOld, wNew, dtProj, fo.thd, fo.G[0], fo.G[1], fo.thdd, 0], 8 + 8 * k);
     });
+    a.set([p.wetting, 0, 0, 0], 24);
     this.dev.queue.writeBuffer(this.paramsUniform, 0, a);
   }
 

@@ -126,7 +126,15 @@ export const SHADERS: Record<string, string> = {
   // the divergence of normals at the cell corners (flagged by K.z = 0 and replaced in curvatureFill).
   curvature: HEADER + `
 uniform sampler2D tF;
-float Fc(ivec2 c){ return clamp(cellAt(tF,c),0.0,1.0); }
+uniform float wetting;
+// Cells beyond the walls hold liquid in proportion to the wetting (0: a copy of the cell inside,
+// so the surface meets the wall at 90°; 1: all liquid, so it meets the wall at 180° and wax is
+// pulled off the glass). Only curvature sees these values.
+float Fc(ivec2 c){
+  float f = clamp(cellAt(tF,c),0.0,1.0);
+  bool inside = all(greaterThanEqual(c, ivec2(0))) && all(lessThan(c, N));
+  return inside ? f : f*(1.0-wetting);
+}
 void main(){
   ivec2 c = ivec2(gl_FragCoord.xy);
   float fmin = 1.0, fmax = 0.0;

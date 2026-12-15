@@ -67,6 +67,12 @@ balanced-force CSF, SSP-RK2 with 3rd-order upwind advection and variable viscosi
 variable-density pressure projection by geometric multigrid. The header comment of
 `src/sim/webgl/solver.ts` describes one time step in detail. Units are SI.
 
+**Glass wetting.** The glycol-water liquid wets the glass and the wax does not, so wax should
+not cling to the walls. The curvature kernels treat the cells beyond the walls as liquid
+(`wetting` = 1, a contact angle of 180° on the wax side): where a wax surface meets the glass,
+surface tension pulls it away. `wetting` = 0 gives liquid-sim's 90° walls, which the solver tests
+keep.
+
 The rotation terms of liquid-sim's moving tank are still in the kernels, always zero here; they
 go when the solver is reworked for heat transport (milestone 3).
 
@@ -91,7 +97,7 @@ results on every machine. Set `HARDWARE_GPU=1` to run them on the graphics card 
 | `tests/gpu/interfacial-wave.test.ts` | a standing wave oscillates within 3% of linear theory and decays slowly |
 | `tests/gpu/engines-agree.test.ts` | WebGL2 and WebGPU give the same fields (pressure up to a constant) after 300 steps |
 | `tests/gpu/solver.test.ts` | reset, changing the grid, changing parameters while running, the CFL time-step limit |
-| `tests/gpu/lamp.test.ts` | with the lamp's liquids: cold wax rests at the bottom; wax lighter than the liquid rises out of the pool |
+| `tests/gpu/lamp.test.ts` | with the lamp's liquids: cold wax rests at the bottom; wax lighter than the liquid rises out of the pool, and does not touch the side walls when the liquid wets the glass |
 
 The solver tests keep liquid-sim's water and oil (`tests/shared/reference.ts`), so the reused
 solver is checked against the same known answers it was validated with.

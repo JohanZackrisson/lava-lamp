@@ -16,16 +16,17 @@ export type PresetName = 'cold' | 'light';
  */
 export const PRESETS: Record<PresetName, { label: string; rho1: number; initWaveAmp: number }> = {
   cold:  { label: 'Cold wax: rests at the bottom', rho1: DEFAULTS.rho1, initWaveAmp: 0 },
-  light: { label: 'Wax lighter than the liquid: rises', rho1: 1022, initWaveAmp: 0.002 },
+  light: { label: 'Wax lighter than the liquid: rises', rho1: 1022, initWaveAmp: -0.002 },
 };
 
 /** What the controls show. */
 export const settings = reactive({
   preset: 'light' as PresetName,
   rho1: DEFAULTS.rho1, mu1: DEFAULTS.mu1, rho2: DEFAULTS.rho2, mu2: DEFAULTS.mu2, sigma: DEFAULTS.sigma,
+  wetting: DEFAULTS.wetting,
   L: DEFAULTS.L, H: DEFAULTS.H, nx: DEFAULTS.nx,
   /** wax pool depth as a fraction of the height, and a small ripple on it to seed instabilities (m) */
-  initLevel: DEFAULTS.initLevel, initWaveAmp: 0.002,
+  initLevel: DEFAULTS.initLevel, initWaveAmp: -0.002,
   view: 0 as ViewMode,
   speed: 1,
   /** time-step limits: advective Courant number, and factor on the capillary limit */
@@ -57,7 +58,7 @@ let getCanvas: () => HTMLCanvasElement;
 function liveParams(): Partial<SimParams> {
   return {
     rho1: settings.rho1, mu1: settings.mu1, rho2: settings.rho2, mu2: settings.mu2, sigma: settings.sigma,
-    cfl: settings.cfl, capf: settings.capf,
+    wetting: settings.wetting, cfl: settings.cfl, capf: settings.capf,
   };
 }
 /** All parameters; container size, resolution and the initial state need a reset. */
@@ -66,7 +67,7 @@ function allParams(): Partial<SimParams> {
   const coarse = Number(new URLSearchParams(location.search).get('coarse'));
   return {
     ...liveParams(), ...(coarse > 0 ? { coarseCells: coarse } : {}), L: settings.L, H: settings.H, nx: settings.nx,
-    init: 'flat', initLevel: settings.initLevel, initTilt: 0, initWaveAmp: settings.initWaveAmp, initWaveMode: 3,
+    init: 'flat', initLevel: settings.initLevel, initTilt: 0, initWaveAmp: settings.initWaveAmp, initWaveMode: 2,   // -cos(2πx/L): one crest, in the middle
   };
 }
 
@@ -87,7 +88,7 @@ export function applyPreset(name: PresetName): void {
   restart();
 }
 
-watch(() => [settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.cfl, settings.capf], applyLive);
+watch(() => [settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.wetting, settings.cfl, settings.capf], applyLive);
 watch(() => [settings.L, settings.H, settings.nx, settings.initLevel], (now, before) => {
   if (now.every((v, i) => v === before[i])) return;
   restart();

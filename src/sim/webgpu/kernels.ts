@@ -25,6 +25,7 @@ struct Params {               // rewritten before every step
   dt: f32, rho1: f32, rho2: f32, mu1: f32,
   mu2: f32, sigma: f32, rho0: f32, advect: f32,
   stage: array<Stage, 2>,
+  wall: vec4f,                // x: wetting of the glass by the liquid
 };
 struct Level { nx: i32, ny: i32, coarseNx: i32, coarseNy: i32, h: f32, _pad: f32, sorOmega: f32, _pad2: f32 };
 struct Reduce { nx: i32, ny: i32, inNx: i32, inNy: i32 };
@@ -175,9 +176,14 @@ KERNELS.advectY = advectKernel('y');
 
 // ---------- curvature ----------
 KERNELS.curvature = {
-  bindings: [['grid', 'grid'], ['Fs', 'read'], ['Kout', 'write4']],
+  bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Kout', 'write4']],
   src: CELL_AT + `
-fn Fc(c: vec2i) -> f32 { return clamp(cellAt(c), 0.0, 1.0); }
+// cells beyond the walls hold liquid in proportion to the wetting (see the WebGL kernel)
+fn Fc(c: vec2i) -> f32 {
+  let f = clamp(cellAt(c), 0.0, 1.0);
+  let inside = all(c >= vec2i(0)) && c.x < grid.nx && c.y < grid.ny;
+  return select(f * (1.0 - params.wall.x), f, inside);
+}
 ` + onGrid(`
   if (c.x >= nx || c.y >= ny) { return; }
   let o = c.x + c.y * nx;

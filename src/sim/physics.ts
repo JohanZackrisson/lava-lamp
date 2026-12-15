@@ -14,6 +14,12 @@ export type InitialInterface = 'flat' | 'drop';
 export interface SimParams {
   L: number; H: number; nx: number;
   rho1: number; mu1: number; rho2: number; mu2: number; sigma: number; g: number;
+  /**
+   * How strongly the liquid wets the glass, 0–1. At 1 the wax never wets it (contact angle 180°
+   * on the wax side): a wax surface that meets a wall curves away from it, so surface tension pulls
+   * the wax off the glass. At 0 the surface meets the wall at 90° and the wax can cling to it.
+   */
+  wetting: number;
   cfl: number; capf: number; mgCyclesStage1: number; mgCyclesStage2: number;
   preSmooth: number; postSmooth: number; coarseSweeps: number;
   /** WebGPU: the multigrid stops at the first level with at most this many cells (≤ SMALL_SOLVE_CELLS) */
@@ -36,6 +42,7 @@ export const DEFAULTS: SimParams = {
   rho1: 1028.5, mu1: 0.05,     // wax blend at 20 °C (density solved so it crosses the liquid's at 50 °C)
   rho2: 1025, mu2: 1.0e-3,     // water with about 30% propylene glycol
   sigma: 0.010,                // wax–liquid interfacial tension, lowered by surfactant (N/m)
+  wetting: 1,                  // the glycol-water liquid wets the glass; the wax does not
   g: 9.81,
 
   // numerics

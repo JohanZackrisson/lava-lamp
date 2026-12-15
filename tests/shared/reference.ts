@@ -8,4 +8,5 @@ export const WATER_OIL: Partial<SimParams> = {
   rho2: 850, mu2: 0.030,       // light mineral oil
   sigma: 0.050,
   initLevel: 0.5,              // interface through the middle of the tank
+  wetting: 0,                  // liquid-sim's walls: the interface meets them at 90°
 };

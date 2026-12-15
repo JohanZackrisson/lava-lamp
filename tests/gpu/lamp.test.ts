@@ -1,5 +1,5 @@
 // The lava lamp's own liquids (DEFAULTS): cold wax rests at the bottom, and wax made lighter than
-// the liquid (as warm wax is) breaks out of the pool and rises.
+// the liquid (as warm wax is) breaks out of the pool and rises, without clinging to the glass.
 import { describe, expect, it } from 'vitest';
 import { DEFAULTS } from '../../src/sim';
 import { engines, field } from './engines';
@@ -32,7 +32,7 @@ describe.each(engines)('$name', ({ make, available }) => {
   });
 
   it.skipIf(!available)('lets wax lighter than the liquid rise out of the pool', async () => {
-    const sim = await make({ ...lamp, rho1: 1022, initWaveAmp: 0.002, initWaveMode: 3 });
+    const sim = await make({ ...lamp, rho1: 1022, initWaveAmp: -0.002, initWaveMode: 2 });
     // the ripple grows for about 10 s (Rayleigh–Taylor, slowed by the wax's viscosity), then
     // plumes break out of the 4.5 cm pool
     const top0 = await waxTop(sim);
@@ -40,5 +40,15 @@ describe.each(engines)('$name', ({ make, available }) => {
     const s = await sim.computeStats();
     expect(Math.abs(s.vol1 - s.vol0) / s.vol0).toBeLessThan(1e-5);   // wax volume conserved
     expect(await waxTop(sim)).toBeGreaterThan(top0 + 0.025);          // plumes 2.5 cm above the pool
+  });
+
+  it.skipIf(!available)('keeps rising wax off the glass when the liquid wets it', async () => {
+    const sim = await make({ ...lamp, rho1: 1022, initWaveAmp: -0.002, initWaveMode: 2, wetting: 1 });
+    sim.advance(10, 4000);
+    expect(await waxTop(sim)).toBeGreaterThan(0.07);                  // a plume has risen ...
+    const F = await field(sim, 'F'), above = Math.ceil(0.2 * sim.ny); // ... and above the pool
+    let onWalls = 0;                                                  // no wax touches the side walls
+    for (let j = above; j < sim.ny; j++) onWalls += F[j * sim.nx] + F[j * sim.nx + sim.nx - 1];
+    expect(onWalls).toBeLessThan(0.01);
   });
 });

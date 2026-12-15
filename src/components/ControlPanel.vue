@@ -58,6 +58,11 @@ function copyProfile() {
       <RangeControl v-model="settings.rho2" label="Density" :min="1000" :max="1050" :step="0.5" :format="v => v.toFixed(1) + ' kg/m³'" />
       <RangeControl v-model="liquidViscosity" label="Viscosity" :min="0.5" :max="10" :step="0.1" :format="v => v.toFixed(1) + ' mPa·s'" />
       <RangeControl v-model="settings.sigma" label="Interfacial tension" :min="0" :max="0.05" :step="0.001" :format="v => v.toFixed(3) + ' N/m'" />
+      <RangeControl v-model="settings.wetting" label="Liquid wets the glass" :min="0" :max="1" :step="0.05" :format="v => (v * 100).toFixed(0) + '%'" />
+      <p class="note">
+        At 100% the wax never wets the glass and surface tension pulls it off the walls, as in a
+        real lamp. At 0% the wax can cling to the glass.
+      </p>
     </fieldset>
 
     <fieldset>
