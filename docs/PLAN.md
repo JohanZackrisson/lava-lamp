@@ -253,6 +253,20 @@ The physics tests follow liquid-sim's pattern: each is also run against a delibe
 - **Float precision.** Buoyancy comes from density differences of about 0.1%, so the reduced-pressure form is required, and every test runs in 32-bit floats as on the GPU.
 - **Cloudiness from shaking** (tiny wax droplets dispersed in the liquid, [Mathmos FAQ](https://mathmos.com/faq/)) is below grid size and out of scope.
 
+## Future improvements to try
+
+- **A full surfactant field on the interface.** Carry the surfactant concentration Γ with the
+  surface (advected and stretched with it), make the tension depend on it (Szyszkowski/Langmuir:
+  σ(Γ) = σ₀ + RTΓ∞·ln(1 − Γ/Γ∞)), and apply the Marangoni stress it causes. Today the "Surfactant"
+  slider only stretches the film drainage time of the blob merge rule.
+- **Thermal Marangoni force.** The tangential force from the tension changing along the surface,
+  ∇ₛσ(T): warm spots pull less, so surfaces flow towards the cooler parts.
+- **Light from the bulb absorbed by the dyed wax**, heating it directly as well as the base.
+- **Partial conduction slow-down**: a setting between real conduction and conduction time-lapsed
+  with the rest of the heat.
+- **Viscosity-change-per-°C sliders** for the wax and the liquid (muSlope1, muSlope2).
+- **The bottle shape** (parked): the tapered lamp instead of the straight-sided container.
+
 ## Sources
 
 - [US3387396 – Display devices (Crestworth, 1968)](https://patents.google.com/patent/US3387396): globule recipe with mineral oil, paraffin, carbon tetrachloride; 45–50 °C; surface tension breaker.

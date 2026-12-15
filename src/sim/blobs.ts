@@ -30,7 +30,9 @@ const MIN_BLOB = 1;
 export interface BlobCounts {
   /** blobs now (pieces of at least MIN_BLOB cells) */
   blobs: number;
-  /** contacts that ended without merging, contacts that merged, and merges no free colour could prevent */
+  /** contacts that ended without merging (having lasted two rounds or more), contacts that merged,
+   *  and blobs now next to one of their own colour with no colour free to keep them apart (they
+   *  join on contact) */
   bounces: number; merges: number; forced: number;
   /** contacts under way now, and the longest one's time so far against its merge time (s) */
   contacts: number; longest: number; longestNeeds: number;
@@ -92,13 +94,17 @@ export class BlobTracker {
         if (t / needs > longest / Math.max(longestNeeds, 1e-12)) { longest = t; longestNeeds = needs; }
       }
     }
-    for (const key of [...this.timers.keys()]) if (!touching.has(key)) { this.timers.delete(key); this.counts.bounces++; }
+    for (const [key, t] of [...this.timers]) if (!touching.has(key)) {
+      this.timers.delete(key);
+      if (t > elapsed * 1.5) this.counts.bounces++;   // not a touch seen in a single round
+    }
     if (changed) blobs = this.label(C);
 
     // a blob near another of its colour takes a colour no blob near it has
     const R = Math.max(3, Math.ceil(reach) + 2);
     const big = blobs.filter(b => b.volume >= MIN_BLOB).sort((a, b) => b.volume - a.volume);
     const kept: Blob[] = [];
+    this.counts.forced = 0;
     for (const X of big) {
       const near = this.near(X, kept, R);
       if (near.some(b => b.colour === X.colour)) {

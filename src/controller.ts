@@ -8,7 +8,7 @@ import zetaLamp from '../presets/zeta-lamp.json';
 import zetaLampSwapped from '../presets/zeta-lamp-swapped.json';
 import zetaLamp2 from '../presets/zeta-lamp-2.json';
 
-export type PresetName = 'warm' | 'layers' | 'fast' | 'cold' | 'zeta' | 'zetaSwapped' | 'zeta2' | 'loaded';
+export type PresetName = 'warm' | 'layers' | 'fast' | 'cold' | 'collide' | 'zeta' | 'zetaSwapped' | 'zeta2' | 'loaded';
 
 /**
  * Starting states:
@@ -28,6 +28,9 @@ export type PresetName = 'warm' | 'layers' | 'fast' | 'cold' | 'zeta' | 'zetaSwa
  *         comes back down about once a minute.
  *   cold: a lamp just switched on: everything at room temperature, the wax solid. Warming up
  *         takes an hour or more of simulated time; save a snapshot once it is warm.
+ *   collide: two blobs on the centre line, in liquid at the crossover temperature with the bulb
+ *         and cooling off: the lower one 5 °C warmer rises, the upper one 5 °C cooler sinks, and
+ *         they meet in the middle. Shows the film drainage time and surfactant at work.
  *   zeta, zetaSwapped, zeta2: settings files in presets/ (Zeta's lamp, the same with the wax's and
  *         the liquid's expansion swapped so warm wax is lighter, as in a real lamp, and a second lamp).
  *   loaded: the settings file loaded last.
@@ -41,6 +44,7 @@ export const PRESETS: Record<PresetName, { label: string; settings?: Partial<Pre
     params: { Tsolid: 35, Tliquid: 42 },
   },
   cold: { label: 'Cold lamp, just switched on' },
+  collide: { label: 'Two blobs collide', settings: { lampPower: 0, hWall: 0, hCap: 0, hFan: 0 } },
   zeta: { label: "Zeta's lamp", file: parseSettings(zetaLamp) },
   zetaSwapped: { label: "Zeta's lamp, real buoyancy", file: parseSettings(zetaLampSwapped) },
   zeta2: { label: "Zeta's lamp 2", file: parseSettings(zetaLamp2) },
@@ -67,6 +71,8 @@ export const settings = reactive({
   rho1: DEFAULTS.rho1, mu1: DEFAULTS.mu1, rho2: DEFAULTS.rho2, mu2: DEFAULTS.mu2, sigma: DEFAULTS.sigma,
   /** the wax's surface tension falls by this fraction per °C (1/K) */
   sigmaSlope: DEFAULTS.sigmaSlope,
+  /** blobs: film drainage time (s; 0 = the wax is one field) and surfactant (0–1) */
+  filmDrainage: DEFAULTS.filmDrainage, surfactant: DEFAULTS.surfactant,
   /** buoyancy: expansion of the wax and of the liquid (1/K), and the temperature where their
    *  densities cross (°C); the wax density rho1 follows from these */
   beta1: DEFAULTS.beta1, beta2: DEFAULTS.beta2, crossover: crossoverTemperature(DEFAULTS),
@@ -110,6 +116,8 @@ export const hud = reactive({
   snapshot: '',
   /** name of the settings file loaded last (offered as a start) */
   loadedSettings: '',
+  /** blobs: their number, bounces, merges and forced merges so far, contacts now */
+  blobs: 0, bounces: 0, merges: 0, forced: 0, contacts: 0,
 });
 
 let sim: Solver | null = null;      // deliberately not reactive: it holds GPU objects
@@ -122,6 +130,7 @@ let getCanvas: () => HTMLCanvasElement;
 function liveParams(): Partial<SimParams> {
   return {
     rho1: settings.rho1, mu1: settings.mu1, rho2: settings.rho2, mu2: settings.mu2, sigma: settings.sigma, sigmaSlope: settings.sigmaSlope,
+    filmDrainage: settings.filmDrainage, surfactant: settings.surfactant,
     beta1: settings.beta1, beta2: settings.beta2,
     wetting: settings.wetting, wallFilm: settings.wallFilm, cfl: settings.cfl, capf: settings.capf,
     lampPower: settings.lampPower, Troom: settings.Troom, hWall: settings.hWall, hCap: settings.hCap, hFan: settings.hFan,
@@ -144,7 +153,8 @@ function allParams(): Partial<SimParams> {
   return {
     ...DEFAULTS, ...liveParams(), ...(coarse > 0 ? { coarseCells: coarse } : {}), L: settings.L, H: settings.H, nx: settings.nx,
     ...presetParams(), ...startTemperatures(),
-    init: settings.preset === 'layers' ? 'layers' : 'flat', initLevel: settings.initLevel, initTilt: 0,
+    ...(settings.preset === 'collide' ? { dropR: 0.012 } : {}),
+    init: settings.preset === 'layers' ? 'layers' : settings.preset === 'collide' ? 'collide' : 'flat', initLevel: settings.initLevel, initTilt: 0,
     initWaveAmp: settings.preset === 'layers' && !settings.initWaveAmp ? -0.001 : settings.initWaveAmp, initWaveMode: 2,   // -cos(2πx/L): one crest, in the middle
   };
 }
@@ -153,6 +163,7 @@ function allParams(): Partial<SimParams> {
 function startTemperatures(): Partial<SimParams> {
   if (settings.preset === 'cold') return { Tinit: settings.Troom, TinitSlope: 0, TinitWax: undefined };
   if (settings.preset === 'fast') return { Tinit: 60, TinitSlope: -50, TinitWax: undefined };   // one profile for wax and liquid
+  if (settings.preset === 'collide') return { Tinit: settings.crossover, TinitSlope: 0, TinitWax: undefined, collideDT: 5 };
   const p = { ...DEFAULTS, ...liveParams(), ...presetParams(), L: settings.L, H: settings.H, nx: settings.nx };
   const Teq = warmEquilibrium(p, gridLayout(p).Hs);
   return { Tinit: Teq, TinitSlope: 0, TinitWax: undefined };   // wax and liquid at one temperature
@@ -163,6 +174,8 @@ function applyLive(): void { if (sim) Object.assign(sim.p, liveParams()); }
 export function restart(): void {
   if (!sim) return;
   sim.reset(allParams());
+  loop.lastLabel = 0;
+  Object.assign(hud, { blobs: 0, bounces: 0, merges: 0, forced: 0, contacts: 0 });
   hud.grid = sim.nx + ' × ' + sim.ny;
   hud.engine = sim.backend === 'webgpu' ? 'WebGPU' : 'WebGL2';
 }
@@ -182,7 +195,7 @@ export function applyPreset(name: PresetName): void {
 /** The controls' values for a set of parameters (the crossover from the densities). */
 function controlsFor(p: SimParams): Partial<typeof settings> {
   return {
-    rho2: p.rho2, mu1: p.mu1, mu2: p.mu2, sigma: p.sigma, sigmaSlope: p.sigmaSlope, wetting: p.wetting, wallFilm: p.wallFilm ?? 0,
+    rho2: p.rho2, mu1: p.mu1, mu2: p.mu2, sigma: p.sigma, sigmaSlope: p.sigmaSlope, filmDrainage: p.filmDrainage ?? DEFAULTS.filmDrainage, surfactant: p.surfactant ?? DEFAULTS.surfactant, wetting: p.wetting, wallFilm: p.wallFilm ?? 0,
     beta1: p.beta1, beta2: p.beta2, crossover: crossoverTemperature(p),
     lampPower: p.lampPower, Troom: p.Troom, hWall: p.hWall, hCap: p.hCap, hFan: p.hFan, L: p.L, H: p.H, nx: p.nx, initLevel: p.initLevel,
     initWaveAmp: p.initWaveAmp ?? 0,
@@ -206,7 +219,7 @@ function useSettings(file: LampSettings, preset: PresetName): void {
 watch(() => [settings.crossover, settings.beta1, settings.beta2, settings.rho2], () => {
   settings.rho1 = waxDensityForCrossover({ ...DEFAULTS, ...settings }, settings.crossover);
 }, { flush: 'sync' });
-watch(() => [settings.beta1, settings.beta2, settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.sigmaSlope, settings.wetting, settings.wallFilm, settings.cfl, settings.capf,
+watch(() => [settings.beta1, settings.beta2, settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.sigmaSlope, settings.filmDrainage, settings.surfactant, settings.wetting, settings.wallFilm, settings.cfl, settings.capf,
   settings.lampPower, settings.Troom, settings.hWall, settings.hCap, settings.hFan, settings.thermalSpeedup, settings.realConduction, settings.k1, settings.k2, settings.coolZone, settings.coolWhole, settings.heatZone], applyLive);
 // the heated and cooled zones may not overlap: the one moved last pushes the other back
 watch(() => settings.heatZone, v => { if (v + settings.coolZone > 0.95) settings.coolZone = Math.max(0.05, 0.95 - v); }, { flush: 'sync' });
@@ -301,7 +314,27 @@ const loop = {
   inflight: 0,            // WebGPU batches submitted but not finished
   frames: 0, fpsStart: 0, fpsFrames: 0,
   stepsAvg: 0, speedAvg: 1,
+  /** blobs: simulated time of the last bookkeeping round, and whether one is under way (WebGPU) */
+  lastLabel: 0, labelling: false,
 };
+
+/** The blob bookkeeping every blobEvery of simulated time. Returns false while it is under way. */
+function sortBlobs(s: Solver): boolean {
+  if (loop.labelling) return false;
+  if (s.time < loop.lastLabel) loop.lastLabel = s.time;   // a restart
+  if (!s.blobsOn || s.time - loop.lastLabel < s.p.blobEvery - 1e-9) return true;
+  const elapsed = s.time - loop.lastLabel, show = (c: { blobs: number; bounces: number; merges: number; forced: number; contacts: number }) =>
+    Object.assign(hud, { blobs: c.blobs, bounces: c.bounces, merges: c.merges, forced: c.forced, contacts: c.contacts });
+  loop.lastLabel = s.time;
+  const r = s.labelBlobs(elapsed);
+  if (r instanceof Promise) {
+    loop.labelling = true;
+    r.then(show, e => console.error(e)).finally(() => { loop.labelling = false; });
+    return false;
+  }
+  show(r);
+  return true;
+}
 
 function advanceWebGPU(s: WebGPUSim, target: number): number {
   // WebGPU never blocks the page, so limit the queued work ourselves: at most two batches in
@@ -377,7 +410,7 @@ function frame(now: number): void {
   try {
     const frameMs = now - loop.last;
     loop.last = now;
-    if (sim && settings.running && !hud.profiling) {
+    if (sim && settings.running && !hud.profiling && sortBlobs(sim)) {
       const target = Math.min(0.05, frameMs / 1000) * settings.speed;   // at most 50 ms of real time per frame
       const t0 = sim.time;
       const n = sim instanceof WebGPUSim ? advanceWebGPU(sim, target) : advanceWebGL(sim, target, frameMs);

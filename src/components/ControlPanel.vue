@@ -125,6 +125,14 @@ function copyProfile() {
         Higher tension keeps blobs rounder and helps them bounce off each other; lower tension
         lets them stretch and break up. It never falls below a tenth of the set value.
       </p>
+      <RangeControl v-model="settings.filmDrainage" label="Film drainage time" :min="0" :max="5" :step="0.1" :format="v => v ? v.toFixed(1) + ' s' : 'off (merge at once)'" />
+      <RangeControl v-model="settings.surfactant" label="Surfactant" :min="0" :max="1" :step="0.05" :format="v => v.toFixed(2) + ` (×${((1 + 9 * v) ** 2).toFixed(0)})`" />
+      <p class="note">
+        Blobs that touch join only once the liquid film between them has drained: about the
+        drainage time, longer when the film is cool and thick or the wax skin has set. Surfactant
+        stiffens the surfaces so the film drains slower: 0 = clean (blobs merge quickly), 1 =
+        strongly stabilised (they mostly bounce). At 0 s the wax is one field and joins on contact.
+      </p>
     </fieldset>
 
     <fieldset>

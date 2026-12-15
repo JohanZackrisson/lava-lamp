@@ -31,6 +31,7 @@ const exp = (x: number) => x.toExponential(1);
       <span>max speed <b>{{ (hud.maxSpeed * 1000).toFixed(1) }} mm/s</b></span>
       <span>temperature <b>{{ hud.Tmin.toFixed(1) }}–{{ hud.Tmax.toFixed(1) }} °C</b></span>
       <span>heat in / out <b>{{ hud.heatIn.toFixed(0) }} / {{ hud.heatOut.toFixed(1) }} W/m</b></span>
+      <span v-if="settings.filmDrainage > 0">blobs <b>{{ hud.blobs }}</b> · bounces <b>{{ hud.bounces }}</b> · merges <b>{{ hud.merges }}</b><template v-if="hud.forced"> · without a free colour <b>{{ hud.forced }}</b></template><template v-if="hud.contacts"> · touching <b>{{ hud.contacts }}</b></template></span>
       <span>heat stored <b>{{ hud.heatStored.toFixed(1) }} kJ/m</b></span>
       <span>speed vs real time <b>{{ settings.running ? hud.speedRatio.toFixed(2) + '×' : 'paused' }}</b></span>
       <span>fps <b>{{ hud.fps.toFixed(0) }}</b></span>
