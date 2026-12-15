@@ -25,7 +25,7 @@ struct Params {               // rewritten before every step
   dt: f32, rho1: f32, rho2: f32, mu1: f32,
   mu2: f32, sigma: f32, rho0: f32, advect: f32,
   stage: array<Stage, 2>,
-  wall: vec4f,                // x: wetting of the glass by the liquid
+  wall: vec4f,                // x: wetting of the glass by the liquid; y: coolY, z: hv (the cooling zone, see zoneLoss); w: heatY
   heatA: vec4f,               // Troom, q0 (peak lamp heat, W/m³), lampS (its width, m), baseY (top of the insulated part, m)
   heatB: vec4f,               // hWall, hCap, hFan, -
   heatC: vec4f,               // k1, k2, rho1·cp1, rho2·cp2
@@ -238,19 +238,27 @@ fn addHeat(F0: f32, T0: f32, dH0: f32) -> f32 {
   return T;
 }
 fn robin(hc: f32, T: f32, k: f32) -> f32 { return hc * (T - params.heatA.x) / (1.0 + 0.5 * hc * grid.h / k); }
+// see heatLoss and zoneLoss in the WebGL kernels
 fn heatLoss(c: vec2i, T: f32, k: f32) -> f32 {
-  let h = grid.h; let y = (f32(c.y) + 0.5) * h; let Hs = f32(grid.ny) * h;
-  let hw = select(params.heatB.x + select(0.0, params.heatB.z, y > Hs * 2.0 / 3.0), 0.0, y < params.heatA.w);
+  let h = grid.h; let y = (f32(c.y) + 0.5) * h;
+  let whole = params.wall.z > 0.0;
+  let hw = select(params.heatB.x + select(0.0, params.heatB.z, y > params.wall.y && !whole), 0.0, y < params.heatA.w);
   var s = 0.0;
   if (c.x == 0) { s += robin(hw, T, k); }
   if (c.x == grid.nx - 1) { s += robin(hw, T, k); }
-  if (c.y == grid.ny - 1) { s += robin(params.heatB.y + params.heatB.z, T, k); }
+  if (c.y == grid.ny - 1 && !whole) { s += robin(params.heatB.y + params.heatB.z, T, k); }
   return s;
+}
+fn zoneLoss(c: vec2i, T: f32, F0: f32, dt: f32) -> f32 {
+  let hv = params.wall.z;
+  if (hv == 0.0 || (f32(c.y) + 0.5) * grid.h <= params.wall.y) { return 0.0; }
+  let F = clamp(F0, 0.0, 1.0); let cv = F * params.heatC.z + (1.0 - F) * params.heatC.w;
+  return hv * (T - params.heatA.x) / (1.0 + dt * hv / cv);
 }
 // bulb heat absorbed in this cell, times h: every cell inside the base (and the bottom row) gets
 // q0·exp(-(x - L/2)²/2s²) W/m³
 fn lampFlux(c: vec2i) -> f32 {
-  if (c.y != 0 && (f32(c.y) + 0.5) * grid.h >= params.heatA.w) { return 0.0; }
+  if (c.y != 0 && (f32(c.y) + 0.5) * grid.h >= params.wall.w) { return 0.0; }
   let x = (f32(c.x) + 0.5) * grid.h - 0.5 * f32(grid.nx) * grid.h;
   let sd = params.heatA.z;
   return params.heatA.y * exp(-x * x / (2.0 * sd * sd)) * grid.h;
@@ -270,7 +278,7 @@ KERNELS.heatDiffuse = {
     let kn = cellK(cellAt(n));
     s += 2.0 * k * kn / (k + kn) * (tAt(n) - T) / (h * h);
   }
-  s += (lampFlux(c) - heatLoss(c, T, k)) / h;
+  s += (lampFlux(c) - heatLoss(c, T, k)) / h - zoneLoss(c, T, F, params.dt);
   Tout[o] = addHeat(F, T, params.dt * s);`),
 };
 KERNELS.heatStats = {
@@ -279,7 +287,7 @@ KERNELS.heatStats = {
   if (c.x >= nx || c.y >= ny) { return; }
   let o = c.x + c.y * nx;
   let T = Ts[o]; let F = Fs[o];
-  Out[o] = vec4f(enthalpy(F, T) * h * h, heatLoss(c, T, cellK(F)) * h, T, -T);`),
+  Out[o] = vec4f(enthalpy(F, T) * h * h, heatLoss(c, T, cellK(F)) * h + zoneLoss(c, T, F, 0.0) * h * h, T, -T);`),
 };
 
 // ---------- curvature ----------
@@ -619,7 +627,7 @@ struct View {
   scale: f32, X: f32, th: f32, wall: f32,   // metres per pixel; offset and angle (both 0); wall thickness
   L: f32, Hs: f32, pivot: vec2f,
   nx: i32, ny: i32, mode: i32, _pad: i32,
-  tRange: vec2f, _pad3: vec2f,        // ends of the heat colour scale (°C)
+  tRange: vec2f, zones: vec2f,        // ends of the heat colour scale (°C); tops of the heated zone and bottom of the cooled one (m)
 };
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> Fb: array<f32>;
@@ -657,7 +665,12 @@ fn heatColour(t0: f32) -> vec3f {
   let bg = mix(vec3f(0.04, 0.025, 0.03), vec3f(0.07, 0.045, 0.05), fc.y / view.res.y);
   if (outside > 0.0) {
     var col = bg;
-    if (outside < view.wall) { col = vec3f(0.62, 0.62, 0.66) * (0.8 + 0.2 * smoothstep(0.0, view.wall, outside)); }
+    if (outside < view.wall) {
+      col = vec3f(0.62, 0.62, 0.66) * (0.8 + 0.2 * smoothstep(0.0, view.wall, outside));
+      // the heated zone in red and the cooled one in blue, on the glass beside them
+      if (b.y >= 0.0 && b.y < view.zones.x) { col = mix(col, vec3f(0.95, 0.25, 0.15), 0.55); }
+      if (b.y <= view.Hs && b.y > view.zones.y) { col = mix(col, vec3f(0.2, 0.55, 1.0), 0.55); }
+    }
     return vec4f(col, 1.0);
   }
   let a = clamp((f - 0.5) / fw + 0.5, 0.0, 1.0);

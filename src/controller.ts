@@ -16,12 +16,13 @@ export type PresetName = 'warm' | 'layers' | 'fast' | 'cold';
  *   layers: as warm, with a second wax layer under the cap, so the bulb's heating and the cap's
  *         cooling act on wax from the start: the bottom wax rises, and the top layer sinks once
  *         the cap has cooled it below the crossover. A small ripple on the pool breaks the symmetry.
- *   fast: a time-lapse lamp: heat moves 30× faster (thermalSpeedup), a thinner pool, a stronger
- *         bulb and more cooling at the top, starting from one temperature profile shared by
- *         both liquids, 60 °C at the bottom falling 50 K/m upward. The wax melts lower (35–42 °C
- *         instead of 40–48) so wax cooled at the top stays soft enough to sink; with the usual
- *         range it sets just below the 50 °C crossover and collects under the cap. On a
- *         128-wide grid wax goes up and comes back down about once a minute.
+ *   fast: a time-lapse lamp: heat moves 30× faster (thermalSpeedup) while conduction stays real,
+ *         so blobs keep cool skins and warm cores; a thinner pool, a 70 W bulb and the whole top
+ *         third cooled, starting from one temperature profile shared by both liquids, 60 °C at the
+ *         bottom falling 50 K/m upward. The wax melts lower (35–42 °C instead of 40–48) so wax
+ *         cooled at the top stays soft enough to sink; with the usual range it sets just below
+ *         the 50 °C crossover and collects under the cap. On a 128-wide grid wax goes up and
+ *         comes back down about once a minute.
  *   cold: a lamp just switched on: everything at room temperature, the wax solid. Warming up
  *         takes an hour or more of simulated time; save a snapshot once it is warm.
  */
@@ -30,7 +31,7 @@ export const PRESETS: Record<PresetName, { label: string; settings?: Partial<Pre
   layers: { label: 'Wax at top and bottom' },
   fast: {
     label: 'Fast lamp (time-lapse)',
-    settings: { thermalSpeedup: 30, initLevel: 0.06, hCap: 20, hFan: 30, lampPower: 75 },
+    settings: { thermalSpeedup: 30, realConduction: true, initLevel: 0.06, hCap: 20, hFan: 30, lampPower: 70 },
     params: { Tsolid: 35, Tliquid: 42 },
   },
   cold: { label: 'Cold lamp, just switched on' },
@@ -62,6 +63,10 @@ export const settings = reactive({
   thermalSpeedup: DEFAULTS.thermalSpeedup,
   /** whether the time-lapse also slows conduction to its real rate, and the conductivities (W/m·K) */
   realConduction: DEFAULTS.realConduction, k1: DEFAULTS.k1, k2: DEFAULTS.k2,
+  /** the cooling zone at the top (fraction of the height), and whether it cools its whole volume */
+  coolZone: DEFAULTS.coolZone, coolWhole: DEFAULTS.coolWhole,
+  /** height of the zone the bulb heats (fraction of the height); with coolZone at most 0.95 */
+  heatZone: DEFAULTS.heatZone,
   L: DEFAULTS.L, H: DEFAULTS.H, nx: DEFAULTS.nx,
   /** wax pool depth as a fraction of the height, and a small ripple on it to seed instabilities (m) */
   initLevel: DEFAULTS.initLevel, initWaveAmp: 0,
@@ -104,6 +109,7 @@ function liveParams(): Partial<SimParams> {
     wetting: settings.wetting, cfl: settings.cfl, capf: settings.capf,
     lampPower: settings.lampPower, Troom: settings.Troom, hWall: settings.hWall, hCap: settings.hCap, hFan: settings.hFan,
     thermalSpeedup: settings.thermalSpeedup, realConduction: settings.realConduction, k1: settings.k1, k2: settings.k2,
+    coolZone: settings.coolZone, coolWhole: settings.coolWhole, heatZone: settings.heatZone,
   };
 }
 /** All parameters; container size, resolution and the initial state need a reset. */
@@ -149,7 +155,10 @@ watch(() => [settings.crossover, settings.beta1, settings.beta2, settings.rho2],
   settings.rho1 = waxDensityForCrossover({ ...DEFAULTS, ...settings }, settings.crossover);
 }, { flush: 'sync' });
 watch(() => [settings.beta1, settings.beta2, settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.wetting, settings.cfl, settings.capf,
-  settings.lampPower, settings.Troom, settings.hWall, settings.hCap, settings.hFan, settings.thermalSpeedup, settings.realConduction, settings.k1, settings.k2], applyLive);
+  settings.lampPower, settings.Troom, settings.hWall, settings.hCap, settings.hFan, settings.thermalSpeedup, settings.realConduction, settings.k1, settings.k2, settings.coolZone, settings.coolWhole, settings.heatZone], applyLive);
+// the heated and cooled zones may not overlap: the one moved last pushes the other back
+watch(() => settings.heatZone, v => { if (v + settings.coolZone > 0.95) settings.coolZone = Math.max(0.05, 0.95 - v); }, { flush: 'sync' });
+watch(() => settings.coolZone, v => { if (v + settings.heatZone > 0.95) settings.heatZone = Math.max(0, 0.95 - v); }, { flush: 'sync' });
 watch(() => [settings.L, settings.H, settings.nx, settings.initLevel], (now, before) => {
   if (loadingSnapshot || now.every((v, i) => v === before[i])) return;
   restart();
@@ -171,6 +180,7 @@ function useSnapshot(text: string): void {
     beta1: p.beta1, beta2: p.beta2, crossover: crossoverTemperature(p),
     lampPower: p.lampPower, Troom: p.Troom, hWall: p.hWall, hCap: p.hCap, hFan: p.hFan, L: p.L, H: p.H, nx: p.nx, initLevel: p.initLevel,
     thermalSpeedup: p.thermalSpeedup ?? 1, realConduction: p.realConduction ?? false, k1: p.k1, k2: p.k2,
+    coolZone: p.coolZone ?? 1 / 3, coolWhole: p.coolWhole ?? false, heatZone: p.heatZone ?? p.baseCover,
     rho1: p.rho1,   // last: exactly the snapshot's, not re-solved from the crossover
   });
   sim!.loadState(s);

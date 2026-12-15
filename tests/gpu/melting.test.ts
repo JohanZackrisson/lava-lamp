@@ -30,7 +30,7 @@ describe.each(engines)('$name', ({ make, available }) => {
     // a slab of wax only, insulated, heated from below for 400 s; no flow (g = 0). The wax is made
     // a good conductor so the heat spreads through the slab instead of overheating the bottom.
     const base = { ...DEFAULTS, g: 0, sigma: 0, mu1: 1e-6, mu2: 1e-6, freezeF: true, L: 0.02, H: 0.01, nx: 16, initLevel: 1,
-      lampPower: 0.5, lampEff: 1, lampWidth: 100, baseCover: 0, hWall: 0, hCap: 0, hFan: 0, Tinit: 38, k1: 5 };
+      lampPower: 0.5, lampEff: 1, lampWidth: 100, baseCover: 0, heatZone: 0, coolWhole: false, hWall: 0, hCap: 0, hFan: 0, Tinit: 38, k1: 5 };
     const sim = await make(base), noLatent = await make({ ...base, latent: 0 });
     sim.advance(400, 5000); noLatent.advance(400, 5000);
     const T = await field(sim, 'T');

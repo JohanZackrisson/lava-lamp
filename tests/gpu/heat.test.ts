@@ -13,7 +13,7 @@ describe.each(engines)('$name', ({ make, available }) => {
     // a 2 cm × 1 cm slab of liquid: uniform flux in at the bottom, insulated sides, Robin loss at
     // the top. Steady state: T = Troom + q/hCap + q(H - y)/k, linear in y and the same across x.
     const p = { ...still, L: 0.02, H: 0.01, nx: 16, initLevel: 0, lampPower: 0.02, lampEff: 1, lampWidth: 100,
-      hWall: 0, hCap: 500, hFan: 0, baseCover: 0, Tinit: 22 };
+      hWall: 0, hCap: 500, hFan: 0, baseCover: 0, heatZone: 0, coolWhole: false, Tinit: 22 };
     const sim = await make(p);
     expect(sim.ny).toBe(8);
     const q = heatInput(sim.p) / sim.p.L, k = sim.p.k2;        // W/m², here 50
@@ -26,9 +26,12 @@ describe.each(engines)('$name', ({ make, available }) => {
     expect(Math.abs(s.heatLoss - heatInput(sim.p)) / heatInput(sim.p)).toBeLessThan(2e-3);   // what comes in goes out
   });
 
-  it.skipIf(!available)('balances heat: stored heat changes by exactly heat in minus heat out', async () => {
-    // the lamp with its wax pool, starting warmer than the room so the walls and cap lose heat
-    const sim = await make({ ...still, nx: 32, Tinit: 40 });
+  it.skipIf(!available).each([
+    ['the side glass and the cap', { hWall: 7.8, hCap: 10, hFan: 5, coolWhole: false }],
+    ['the whole cooled zone', { hWall: 7.8, hCap: 30, hFan: 20, coolWhole: true }],
+  ] as const)('balances heat: stored heat changes by exactly heat in minus heat out, cooling through %s', async (_, cooling) => {
+    // the lamp with its wax pool, starting warmer than the room so it loses heat
+    const sim = await make({ ...still, ...cooling, nx: 32, Tinit: 40 });
     const Qin = heatInput(sim.p);
     let s = await sim.computeStats();
     const E0 = s.heat;

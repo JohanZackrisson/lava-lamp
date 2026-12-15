@@ -84,10 +84,22 @@ export interface SimParams {
    *  of that region. */
   lampPower: number; lampEff: number; lampWidth: number;
   /** heat transfer coefficients to room air (W/m²·K): side walls (air film plus glass), cap,
-   *  and extra cooling on the cap and the top third of the walls (like a fan) */
+   *  and extra cooling on the cap and the walls of the cooling zone (like a fan) */
   hWall: number; hCap: number; hFan: number;
   /** the bottom part of the bottle that sits inside the lamp's base: heated through its whole volume, and losing no heat to the room (fraction of the height) */
   baseCover: number;
+  /**
+   * The bulb's heat is absorbed through every cell below heatZone of the height (and always the
+   * bottom row), the same total for any height. heatZone + coolZone is kept to at most 0.95.
+   */
+  heatZone: number;
+  /**
+   * Cooling at the top: the fan acts on the top coolZone of the height (a fraction). With
+   * coolWhole, the fan's and the cap's heat is taken out of every cell in that zone, wax and
+   * liquid alike, as the bulb's heat comes in through the whole base; without it, only through
+   * the side glass in the zone and through the cap. Both give the same loss at a uniform temperature.
+   */
+  coolZone: number; coolWhole: boolean;
   /** debugging: keep the interface fixed */
   freezeF?: boolean;
   /** debugging: switch off momentum advection */
@@ -123,9 +135,10 @@ export const DEFAULTS: SimParams = {
   k1: 0.2, k2: 0.5,            // estimates
   thermalSpeedup: 1, realConduction: false,
   lampPower: 35, lampEff: 0.5, lampWidth: 10,     // 35 W bulb (Mathmos Astro), half of it into the liquid, evenly over the base
-  hWall: 7.8,                  // 1/(1/8 W/m²K air + 3 mm glass / 1.1 W/m·K)
-  hCap: 10, hFan: 0,           // the metal cap loses a little more than the glass
-  baseCover: 0.1,
+  hWall: 0,                    // the side glass alone: 1/(1/8 W/m²K air + 3 mm glass / 1.1 W/m·K) = 7.8; off by default
+  hCap: 52, hFan: 0,           // the top: chosen so the lamp still settles near 55 °C with the side glass off
+  baseCover: 0.1, heatZone: 0.5,
+  coolZone: 1 / 3, coolWhole: true,
 
   // numerics
   cfl: 0.5,                    // advective Courant number (the interface advection needs ≤ 0.5)
@@ -247,23 +260,45 @@ export function bodyForcing(p: SimParams, Hs: number): BodyForcing {
 /** Heat the bulb puts into the liquid per metre of depth (W/m). */
 export const heatInput = (p: SimParams): number => p.lampPower * p.lampEff / p.L;
 
-/** Whether cell row j lies inside the lamp's base, where the bulb's heat is absorbed (always the bottom row). */
-export const inBase = (p: SimParams, j: number, ny: number, h: number): boolean =>
-  j === 0 || (j + 0.5) * h < p.baseCover * ny * h;
+/** Height of the heated zone as a fraction of the height, kept clear of the cooling zone. */
+export const heatZoneFraction = (p: SimParams): number => Math.max(0, Math.min(p.heatZone, 0.95 - p.coolZone));
+
+/** Whether cell row j lies in the heated zone, where the bulb's heat is absorbed (always the bottom row). */
+export const inHeatZone = (p: SimParams, j: number, ny: number, h: number): boolean =>
+  j === 0 || (j + 0.5) * h < heatZoneFraction(p) * ny * h;
 
 /**
- * Peak heat the bulb puts into the liquid per unit volume (W/m³). The base surrounds the bottom
- * of the bottle and the bulb's heat is absorbed through the whole of that region, not only at its
- * glass: every cell inside the base (inBase) gets q0·exp(-(x - L/2)²/2s²). With baseCover 0 that
- * is the bottom row alone, the same as a flux through the bottom. q0 is chosen so the heat summed
- * over the grid is exactly heatInput (no heat goes missing to the discretisation).
+ * Peak heat the bulb puts into the liquid per unit volume (W/m³). The bulb's heat is absorbed
+ * through the whole heated zone, not only at the glass: every cell in it (inHeatZone) gets
+ * q0·exp(-(x - L/2)²/2s²). With heatZone 0 that is the bottom row alone, the same as a flux
+ * through the bottom. q0 is chosen so the heat summed over the grid is exactly heatInput (no heat
+ * goes missing to the discretisation), whatever the zone's height.
  */
 export function lampPeakFlux(p: SimParams, nx: number, ny: number, h: number): number {
   const s = p.lampWidth * p.L;
   let row = 0, rows = 0;
   for (let i = 0; i < nx; i++) row += Math.exp(-(((i + 0.5) * h - p.L / 2) ** 2) / (2 * s * s)) * h * h;
-  for (let j = 0; j < ny; j++) if (inBase(p, j, ny, h)) rows++;
+  for (let j = 0; j < ny; j++) if (inHeatZone(p, j, ny, h)) rows++;
   return heatInput(p) / (row * rows);
+}
+
+/** Whether cell row j lies in the cooling zone at the top. */
+export const inCoolZone = (p: SimParams, j: number, ny: number, h: number): boolean =>
+  (j + 0.5) * h > (1 - p.coolZone) * ny * h;
+
+/**
+ * The cooling zone on the grid: y0, the height above which cell centres are in it (m), and hv, the
+ * loss per unit volume and kelvin (W/m³·K) that coolWhole takes out of every cell in it. hv is
+ * set so a uniform temperature loses the same as the fan on the side glass of the zone's rows
+ * plus the cap and fan at the top: (2·Z·hFan + L·(hCap + hFan)) / (L·Z), Z the zone's rows' height.
+ * hv is 0 without coolWhole.
+ */
+export function coolZoneLoss(p: SimParams, ny: number, h: number): { y0: number; hv: number } {
+  let rows = 0;
+  for (let j = 0; j < ny; j++) if (inCoolZone(p, j, ny, h)) rows++;
+  const Z = rows * h, y0 = (1 - p.coolZone) * ny * h;
+  if (!p.coolWhole || rows === 0) return { y0, hv: 0 };
+  return { y0, hv: (2 * Z * p.hFan + p.L * (p.hCap + p.hFan)) / (p.L * Z) };
 }
 
 /** Density of the wax (i = 1) or the liquid (i = 2) at temperature T (kg/m³). */
@@ -342,7 +377,7 @@ export function initialTemperature(p: SimParams, F: Float32Array, nx: number, ny
  * cooler at the top, but this is close enough to start a run near its working state.
  */
 export function warmEquilibrium(p: SimParams, Hs: number): number {
-  const loss = 2 * (1 - p.baseCover) * Hs * p.hWall + 2 * (Hs / 3) * p.hFan + p.L * (p.hCap + p.hFan);   // W/m per K
+  const loss = 2 * (1 - p.baseCover) * Hs * p.hWall + 2 * p.coolZone * Hs * p.hFan + p.L * (p.hCap + p.hFan);   // W/m per K
   return p.Troom + heatInput(p) / Math.max(loss, 1e-9);
 }
 

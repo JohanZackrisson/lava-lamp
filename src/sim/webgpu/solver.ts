@@ -7,7 +7,7 @@
 
 import {
   DEFAULTS, SMALL_SOLVE_CELLS, gridLayout, multigridLevels, sorOmega, reductionChain,
-  stableTimeStep, advanceBy, bodyForcing, initialVolumeFraction, lampPeakFlux, initialTemperature, referenceDensity, thermalProperties,
+  stableTimeStep, advanceBy, bodyForcing, initialVolumeFraction, lampPeakFlux, initialTemperature, referenceDensity, thermalProperties, coolZoneLoss, heatZoneFraction,
   type SimParams, type LevelSize,
 } from '../physics';
 import type { Field, FieldName, PhaseTiming, ProfileResult, RenderView, SimState, SimStats, Solver } from '../types';
@@ -292,7 +292,8 @@ export class WebGPUSim implements Solver {
       const fo = bodyForcing(p, this.Hs);
       a.set([wOld, wNew, dtProj, fo.thd, fo.G[0], fo.G[1], fo.thdd, 0], 8 + 8 * k);
     });
-    a.set([p.wetting, 0, 0, 0], 24);
+    const cz = coolZoneLoss(p, this.ny, this.h);
+    a.set([p.wetting, cz.y0, cz.hv, heatZoneFraction(p) * this.Hs], 24);
     a.set([p.Troom, lampPeakFlux(p, this.nx, this.ny, this.h), p.lampWidth * p.L, p.baseCover * this.Hs], 28);
     a.set([p.hWall, p.hCap, p.hFan, 0], 32);
     a.set([th.k1, th.k2, th.rc1, th.rc2], 36);
@@ -527,7 +528,7 @@ export class WebGPUSim implements Solver {
     this.dev.queue.writeBuffer(this.viewUniform!, 0, packUniform([
       f(o.res[0]), f(o.res[1]), f(o.view[0]), f(o.view[1]), f(o.view[2]), f(0), f(0), f(o.wall),
       f(p.L), f(this.Hs), f(p.L / 2), f(this.Hs / 2), this.nx, this.ny, o.mode, 0,
-      f(o.tRange[0]), f(o.tRange[1]), f(0), f(0)]));
+      f(o.tRange[0]), f(o.tRange[1]), f(heatZoneFraction(p) * this.Hs), f((1 - p.coolZone) * this.Hs)]));
     const enc = this.dev.createCommandEncoder();
     const rp = enc.beginRenderPass({
       colorAttachments: [{

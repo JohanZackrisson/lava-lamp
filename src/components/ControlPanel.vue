@@ -5,7 +5,7 @@ import {
   PRESETS, applyPreset, hud, loadSnapshotFile, rememberSnapshot, restart, restoreSnapshot, runProfile, saveSnapshotFile,
   settings, toggleEngine, usingWebGLOnly, type PresetName,
 } from '../controller';
-import { buoyancySensitivity, type ViewMode } from '../sim';
+import { DEFAULTS, buoyancySensitivity, gridLayout, warmEquilibrium, type ViewMode } from '../sim';
 import RangeControl from './RangeControl.vue';
 import SegmentedControl from './SegmentedControl.vue';
 
@@ -27,6 +27,11 @@ const densityGap = computed(() => settings.rho1 - settings.rho2);
 // how much lighter than the liquid the wax gets per 10 °C of warming (kg/m³)
 const per10K = computed(() => 10 * buoyancySensitivity(settings));
 const percentPerK = (v: number) => (v * 100).toFixed(3) + ' %/°C';
+// where a well-stirred lamp settles with the current bulb and cooling
+const settlesAt = computed(() => {
+  const p = { ...DEFAULTS, ...settings };
+  return warmEquilibrium(p, gridLayout(p).Hs);
+});
 
 const fileInput = ref<HTMLInputElement | null>(null);
 function onFile(e: Event) {
@@ -110,11 +115,17 @@ function copyProfile() {
       <RangeControl v-model="settings.hWall" label="Cooling of the sides" :min="0" :max="60" :step="0.2" :format="v => v.toFixed(1) + ' W/m²K'" />
       <RangeControl v-model="settings.hCap" label="Cooling of the top" :min="0" :max="100" :step="1" :format="v => v.toFixed(0) + ' W/m²K'" />
       <RangeControl v-model="settings.hFan" label="Extra cooling at the top (fan)" :min="0" :max="100" :step="1" :format="v => v.toFixed(0) + ' W/m²K'" />
+      <RangeControl v-model="settings.heatZone" label="Heated zone height" :min="0" :max="0.7" :step="0.01" :format="v => (v * 100).toFixed(0) + '% of height'" />
+      <RangeControl v-model="settings.coolZone" label="Cooled zone height" :min="0.05" :max="0.5" :step="0.01" :format="v => (v * 100).toFixed(0) + '% of height'" />
+      <label class="check"><input v-model="settings.coolWhole" type="checkbox"> Cool the whole top (like the base)</label>
       <p class="note">
-        Half of the bulb's power heats the liquid, evenly through the whole bottom tenth of the
-        lamp, which sits inside the base. Above the base the glass and the cap lose heat to
-        the room.
+        Half of the bulb's power heats the liquid, spread through the heated zone (red on the
+        glass); the bottom tenth sits inside the metal base and loses nothing. Above the base the
+        glass loses heat to the room. The fan and the cap cool the cooled zone (blue):
+        with "Cool the whole top" on, through its whole volume, like the bulb heats; off, only
+        through the glass and the cap. Moving either zone keeps the totals.
       </p>
+      <p class="note">Lamp settles at about <b>{{ settlesAt.toFixed(0) }} °C</b> (well stirred; the bottom runs warmer and the top cooler).</p>
       <RangeControl v-model="settings.thermalSpeedup" label="Thermal time-lapse" :min="1" :max="50" :step="1" :format="v => v.toFixed(0) + '×'" />
       <p class="note">
         Heat moves this many times faster; the flow does not. Real lamps take hours to warm up

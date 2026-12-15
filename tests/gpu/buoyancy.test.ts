@@ -69,7 +69,7 @@ function rayleighBenard(ratio: number): Partial<SimParams> {
   return {
     ...DEFAULTS, L, H, nx: 64, initLevel: 0, sigma: 0, mu1: mu, k2: k, muSlope2: 0,   // ν fixed, as Ra assumes
     lampPower: q * L * L, lampEff: 1, lampWidth: 100,                     // uniform flux q (W/m²) at the bottom
-    hWall: 0, hCap, hFan: 0, baseCover: 0, Troom: 22,
+    hWall: 0, hCap, hFan: 0, baseCover: 0, heatZone: 0, coolWhole: false, Troom: 22,
     Tinit: 22 + q / hCap + q * H / k, TinitSlope: -q / k,                 // conduction profile
     TinitWave: 0.01 * dT, initWaveMode: 3,                                // seed: about the critical wavelength
   };

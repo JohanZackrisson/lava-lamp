@@ -196,16 +196,16 @@ describe('lava lamp defaults', () => {
 });
 
 describe('heat', () => {
-  it('puts exactly the bulb power times its efficiency, per metre of depth, into the whole base', async () => {
+  it('puts exactly the bulb power times its efficiency, per metre of depth, into the whole heated zone', async () => {
     const { lampPeakFlux, heatInput } = await import('../../src/sim/physics');
-    for (const baseCover of [0, 0.1]) {
-      const p = { ...DEFAULTS, lampWidth: 0.15, baseCover }, g = gridLayout(p), q0 = lampPeakFlux(p, g.nx, g.ny, g.h), s = p.lampWidth * p.L;
+    for (const heatZone of [0, 0.1, 0.5, 0.7]) {
+      const p = { ...DEFAULTS, lampWidth: 0.15, heatZone, coolZone: 0.25 }, g = gridLayout(p), q0 = lampPeakFlux(p, g.nx, g.ny, g.h), s = p.lampWidth * p.L;
       let total = 0, rows = 0;
-      for (let j = 0; j < g.ny; j++) if (j === 0 || (j + 0.5) * g.h < p.baseCover * g.Hs) {
+      for (let j = 0; j < g.ny; j++) if (j === 0 || (j + 0.5) * g.h < Math.min(heatZone, 0.7) * g.Hs) {
         rows++;
         for (let i = 0; i < g.nx; i++) total += q0 * Math.exp(-(((i + 0.5) * g.h - p.L / 2) ** 2) / (2 * s * s)) * g.h * g.h;
       }
-      expect(rows).toBe(baseCover ? Math.round(0.1 * g.ny) : 1);
+      expect(rows).toBe(heatZone ? Math.round(Math.min(heatZone, 0.7) * g.ny) : 1);   // 0.7 = 0.95 - coolZone
       expect(total).toBeCloseTo(heatInput(p), 9);
     }
     expect(heatInput(DEFAULTS)).toBeCloseTo(35 * 0.5 / 0.1, 9);
@@ -231,6 +231,20 @@ describe('wax behaviour', () => {
     const dH = enthalpy(p, 1, p.Tliquid + 1) - enthalpy(p, 1, p.Tsolid - 1);
     expect(dH).toBeCloseTo(p.rho1 * (p.cp1 * (p.Tliquid - p.Tsolid + 2) + p.latent), 3);
     expect(enthalpy(p, 0, p.Troom)).toBe(0);
+  });
+
+  it('cools the whole top zone as much as the walls and cap would at a uniform temperature', async () => {
+    const { coolZoneLoss, inCoolZone } = await import('../../src/sim/physics');
+    for (const coolZone of [1 / 3, 0.05, 0.5]) {
+      const p = { ...DEFAULTS, coolZone, hFan: 30, hCap: 20 }, g = gridLayout(p);
+      let rows = 0;
+      for (let j = 0; j < g.ny; j++) if (inCoolZone(p, j, g.ny, g.h)) rows++;
+      const Z = rows * g.h, { hv, y0 } = coolZoneLoss(p, g.ny, g.h);
+      const zoneTotal = hv * g.nx * g.h * Z;                          // W/m per K over every zone cell
+      expect(zoneTotal).toBeCloseTo(2 * Z * p.hFan + p.L * (p.hCap + p.hFan), 9);
+      expect(y0).toBeCloseTo((1 - coolZone) * g.Hs, 12);
+      expect(coolZoneLoss({ ...p, coolWhole: false }, g.ny, g.h).hv).toBe(0);
+    }
   });
 
   it('slows conduction with the time-lapse only when realConduction is set', async () => {

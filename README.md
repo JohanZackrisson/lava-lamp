@@ -36,8 +36,11 @@ Milestones 1, 3 and 4 of 6 (see the build plan in docs/PLAN.md) are done:
   cooling act at once: the pool rises and the top layer sinks as it cools below 50 °C. A
   *thermal time-lapse* factor divides both heat capacities and the latent heat, so heat moves
   that many times faster while the flow stays the same; the *fast lamp* preset uses 30× (with
-  a thinner pool, a 75 W bulb, more cooling at the top and wax melting at 35–42 °C) and cycles
-  wax up and down about once a minute. Still to come: the coil, and blobs that bounce.
+  a thinner pool, a 70 W bulb, more cooling at the top and wax melting at 35–42 °C) and cycles
+  wax up and down about once a minute.
+  The bulb heats the bottom half of the lamp through its volume and the fan and cap cool the
+  top third through its volume (both zones adjustable, with the same totals); the side glass
+  loses nothing by default, and the panel shows where the lamp settles. Still to come: the coil, and blobs that bounce.
 
 Milestone 2, the lamp-shaped bottle, is parked: the first attempt (cells outside the glass made
 solid, a staircase wall) lets a flow start along the stepped walls in liquid that should stay

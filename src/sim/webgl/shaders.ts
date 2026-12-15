@@ -145,15 +145,17 @@ void main(){
 };
 
 // Heat sources and losses:
-//   base:   the bulb, q0·exp(-(x - L/2)²/2s²) W/m³ into every cell inside the base (below baseY,
-//           and always the bottom row);
-//   sides:  below baseY (inside the base) no loss; above, a loss hWall (plus hFan in the
-//           top third) times (T - Troom) (W/m² through the boundary face);
-//   top:    the cap, hCap + hFan.
+//   heat:   the bulb, q0·exp(-(x - L/2)²/2s²) W/m³ into every cell of the heated zone (below
+//           heatY, and always the bottom row);
+//   sides:  below baseY (inside the metal base) no loss; above, a loss hWall (plus hFan in the
+//           cooling zone, unless it cools its whole volume) times (T - Troom) (W/m² through the face);
+//   top:    the cap, hCap + hFan, or with the whole zone cooled, hv·(T - Troom) W/m³ in every
+//           cell above coolY (zoneLoss).
 // The wall sits half a cell from the cell centre, so the loss uses the conduction across that
 // half cell in series with the outside coefficient: q = hc(T - Troom)/(1 + hc·h/2k).
 const HEAT = `
 uniform float Troom, q0, lampS, baseY, hWall, hCap, hFan, k1, k2, rc1, rc2;
+uniform float coolY, hv, heatY;   // cooling zone: cells above coolY lose hv·(T - Troom) W/m³ (hv = 0: walls and cap only)
 uniform float Tsolid, Tliquid, latV;   // melt range of the wax, and its latent heat per unit volume (J/m³)
 float cellK(float F){ F = clamp(F,0.0,1.0); return F*k1 + (1.0-F)*k2; }
 float molten(float T){ return clamp((T - Tsolid)/(Tliquid - Tsolid), 0.0, 1.0); }
@@ -179,17 +181,25 @@ float addHeat(float F, float T, float dH){
 }
 float robin(float hc, float T, float k){ return hc*(T - Troom)/(1.0 + 0.5*hc*h/k); }
 float heatLoss(ivec2 c, float T, float k){
-  float y = (float(c.y)+0.5)*h, Hs = float(N.y)*h;
-  float hw = y < baseY ? 0.0 : hWall + (y > Hs*2.0/3.0 ? hFan : 0.0);
+  float y = (float(c.y)+0.5)*h;
+  bool whole = hv > 0.0;   // the fan and the cap act through the whole zone instead (zoneLoss)
+  float hw = y < baseY ? 0.0 : hWall + (y > coolY && !whole ? hFan : 0.0);
   float s = 0.0;
   if (c.x == 0) s += robin(hw,T,k);
   if (c.x == N.x-1) s += robin(hw,T,k);
-  if (c.y == N.y-1) s += robin(hCap+hFan,T,k);
+  if (c.y == N.y-1 && !whole) s += robin(hCap+hFan,T,k);
   return s;
+}
+// Loss from inside the cooling zone (W/m³), taken implicitly over dt so it can never cool a cell
+// past Troom, however strong (dt = 0: the plain rate, for the statistics).
+float zoneLoss(ivec2 c, float T, float F, float dt){
+  if (hv == 0.0 || (float(c.y)+0.5)*h <= coolY) return 0.0;
+  float cv = clamp(F,0.0,1.0)*rc1 + (1.0-clamp(F,0.0,1.0))*rc2;
+  return hv*(T - Troom)/(1.0 + dt*hv/cv);
 }
 // bulb heat absorbed in this cell, times h (W/m³ × h, so it adds to the face fluxes like them)
 float lampFlux(ivec2 c){
-  if (c.y != 0 && (float(c.y)+0.5)*h >= baseY) return 0.0;
+  if (c.y != 0 && (float(c.y)+0.5)*h >= heatY) return 0.0;
   float x = (float(c.x)+0.5)*h - 0.5*float(N.x)*h;
   return q0*exp(-x*x/(2.0*lampS*lampS))*h;
 }
@@ -218,7 +228,7 @@ void main(){
     float kn = kAt(n);
     s += 2.0*k*kn/(k+kn)*(cellAt(tT,n) - T)/(h*h);
   }
-  s += (lampFlux(c) - heatLoss(c,T,k))/h;
+  s += (lampFlux(c) - heatLoss(c,T,k))/h - zoneLoss(c,T,F,dt);
   o = vec4(addHeat(F, T, dt*s),0,0,0);
 }`,
 
@@ -229,7 +239,7 @@ uniform sampler2D tT, tF;
 void main(){
   ivec2 c = ivec2(gl_FragCoord.xy);
   float T = texelFetch(tT,c,0).r, F = texelFetch(tF,c,0).r;
-  o = vec4(enthalpy(F,T)*h*h, heatLoss(c,T,cellK(F))*h, T, -T);
+  o = vec4(enthalpy(F,T)*h*h, heatLoss(c,T,cellK(F))*h + zoneLoss(c,T,F,0.0)*h*h, T, -T);
 }`,
 
   fluxX: fluxKernel('x'),
@@ -549,6 +559,7 @@ uniform sampler2D tF, tU, tV, tT; uniform ivec2 N; uniform float h, L, Hs;
 uniform vec2 tRange;                    // temperatures at the two ends of the heat colour scale (°C)
 uniform vec2 res; uniform vec4 view;    // view = (x0, y0, metres per pixel, -)
 uniform float X, th; uniform vec2 pivot; uniform int mode; uniform float wall;
+uniform vec2 zones;                     // top of the heated zone, bottom of the cooled one (m)
 out vec4 o;
 float F(ivec2 c){ c = clamp(c, ivec2(0), N-1); return texelFetch(tF,c,0).r; }
 float Fbilinear(vec2 p){ vec2 q = p/h - 0.5; ivec2 i = ivec2(floor(q)); vec2 f = q - vec2(i);
@@ -575,7 +586,12 @@ void main(){
   float outside = max(max(-b.x, b.x-L), max(-b.y, b.y-Hs));
   if (outside > 0.0) {
     vec3 col = bg;
-    if (outside < wall) col = vec3(0.62,0.62,0.66) * (0.8 + 0.2*smoothstep(0.0, wall, outside));   // glass wall
+    if (outside < wall) {
+      col = vec3(0.62,0.62,0.66) * (0.8 + 0.2*smoothstep(0.0, wall, outside));   // glass wall
+      // the heated zone in red and the cooled one in blue, on the glass beside them
+      if (b.y >= 0.0 && b.y < zones.x) col = mix(col, vec3(0.95,0.25,0.15), 0.55);
+      if (b.y <= Hs && b.y > zones.y) col = mix(col, vec3(0.2,0.55,1.0), 0.55);
+    }
     o = vec4(col,1); return;
   }
   float f = Fbilinear(b);
