@@ -9,9 +9,10 @@ export type PresetName = 'warm' | 'cold';
 
 /**
  * Starting states:
- *   warm: a lamp that has been on for hours: the liquid at the temperature where the bulb's heat
- *         balances the losses to the room (warmEquilibrium), the wax pool just melted. The bulb
- *         soon lifts the bottom of the pool past the point where it is lighter than the liquid.
+ *   warm: a lamp that has been on for hours: both liquids at the temperature where the bulb's
+ *         heat balances the losses to the room (warmEquilibrium), the wax molten and lighter than
+ *         the liquid, so it lifts off at once. With strong cooling that temperature can fall below
+ *         the crossover (about 50 °C), and then the wax stays down.
  *   cold: a lamp just switched on: everything at room temperature, the wax solid. Warming up
  *         takes an hour or more of simulated time; save a snapshot once it is warm.
  */
@@ -86,7 +87,7 @@ function startTemperatures(): Partial<SimParams> {
   if (settings.preset === 'cold') return { Tinit: settings.Troom, TinitWax: undefined };
   const p = { ...DEFAULTS, ...liveParams(), L: settings.L, H: settings.H, nx: settings.nx };
   const Teq = warmEquilibrium(p, gridLayout(p).Hs);
-  return { Tinit: Teq, TinitWax: Math.min(p.Tliquid + 0.5, Teq) };   // the pool just molten
+  return { Tinit: Teq, TinitWax: undefined };   // wax and liquid at one temperature
 }
 
 function applyLive(): void { if (sim) Object.assign(sim.p, liveParams()); }
