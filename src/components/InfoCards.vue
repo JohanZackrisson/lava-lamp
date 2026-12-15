@@ -19,7 +19,7 @@
     <div class="card">
       <h2>Starting values</h2>
       <p>At 20 °C: wax 1028.5 kg/m³, water with about 30% propylene glycol 1025 kg/m³; viscosities 50 and 1 mPa·s; interfacial tension 0.01 N/m. Heat capacities 2.5 and 3.8 J/g·K, conductivities 0.2 and 0.5 W/m·K. A 35 W bulb, half of it reaching the liquid; 22 °C room. The density gaps are a few parts per thousand, so the flow is slow: millimetres per second.</p>
-      <p>Starts: a warmed-up lamp (both liquids at the temperature where the bulb's heat balances the losses, about 56 °C, so the wax lifts off at once); the same with a second wax layer under the cap, which sinks as the cap cools it, so heating and cooling act together; or a cold lamp just switched on.</p>
+      <p>Starts: a warmed-up lamp (both liquids at the temperature where the bulb's heat balances the losses, about 56 °C, so the wax lifts off at once); the same with a second wax layer under the cap, which sinks as the cap cools it, so heating and cooling act together; a fast, time-lapse lamp (heat moves 30× faster, a thinner pool, a 75 W bulb, more cooling at the top and wax that melts at 35–42 °C), where wax goes up and comes back down about once a minute; or a cold lamp just switched on.</p>
     </div>
   </section>
 </template>

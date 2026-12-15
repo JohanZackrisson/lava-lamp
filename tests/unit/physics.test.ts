@@ -233,6 +233,16 @@ describe('wax behaviour', () => {
     expect(enthalpy(p, 0, p.Troom)).toBe(0);
   });
 
+  it('speeds heat up by the thermal time-lapse factor', async () => {
+    const { enthalpy, heatCapacity } = await import('../../src/sim/physics');
+    const p = { ...DEFAULTS }, q = { ...DEFAULTS, thermalSpeedup: 30 };
+    for (const [F, T] of [[1, 45], [1, 60], [0, 60], [0.3, 44]]) expect(enthalpy(q, F, T)).toBeCloseTo(enthalpy(p, F, T) / 30, 6);
+    expect(heatCapacity(q, 0.5)).toBeCloseTo(heatCapacity(p, 0.5) / 30, 6);
+    const h = 1e-3;
+    expect(timeStepLimits(q, h, 0.01).thermal).toBeCloseTo(timeStepLimits(p, h, 0.01).thermal / 30, 12);
+    expect(timeStepLimits(q, h, 0.01).viscous).toBe(timeStepLimits(p, h, 0.01).viscous);   // the flow is unchanged
+  });
+
   it('thins both liquids and lowers the tension as they warm', async () => {
     const { viscosityAt, sigmaAt } = await import('../../src/sim/physics');
     const p = { ...DEFAULTS };

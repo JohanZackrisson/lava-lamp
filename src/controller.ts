@@ -5,7 +5,7 @@
 import { nextTick, reactive, watch } from 'vue';
 import { DEFAULTS, WebGLSim, WebGPUSim, captureState, gridLayout, heatInput, parseState, serializeState, timeStepLimits, warmEquilibrium, type Solver, type SimParams, type ViewMode } from './sim';
 
-export type PresetName = 'warm' | 'layers' | 'cold';
+export type PresetName = 'warm' | 'layers' | 'fast' | 'cold';
 
 /**
  * Starting states:
@@ -16,14 +16,36 @@ export type PresetName = 'warm' | 'layers' | 'cold';
  *   layers: as warm, with a second wax layer under the cap, so the bulb's heating and the cap's
  *         cooling act on wax from the start: the bottom wax rises, and the top layer sinks once
  *         the cap has cooled it below the crossover. A small ripple on the pool breaks the symmetry.
+ *   fast: a time-lapse lamp: heat moves 30× faster (thermalSpeedup), a thinner pool, a stronger
+ *         bulb and more cooling at the top, starting from one temperature profile shared by
+ *         both liquids, 60 °C at the bottom falling 50 K/m upward. The wax melts lower (35–42 °C
+ *         instead of 40–48) so wax cooled at the top stays soft enough to sink; with the usual
+ *         range it sets just below the 50 °C crossover and collects under the cap. On a
+ *         128-wide grid wax goes up and comes back down about once a minute.
  *   cold: a lamp just switched on: everything at room temperature, the wax solid. Warming up
  *         takes an hour or more of simulated time; save a snapshot once it is warm.
  */
-export const PRESETS: Record<PresetName, { label: string }> = {
+export const PRESETS: Record<PresetName, { label: string; settings?: Partial<PresetSettings>; params?: Partial<PresetParams> }> = {
   warm: { label: 'Warmed-up lamp' },
   layers: { label: 'Wax at top and bottom' },
+  fast: {
+    label: 'Fast lamp (time-lapse)',
+    settings: { thermalSpeedup: 30, initLevel: 0.06, hCap: 20, hFan: 30, lampPower: 75 },
+    params: { Tsolid: 35, Tliquid: 42 },
+  },
   cold: { label: 'Cold lamp, just switched on' },
 };
+
+/** Controls a preset may set; choosing a preset puts the others back to their defaults. */
+type PresetSettings = Pick<SimParams, 'thermalSpeedup' | 'initLevel' | 'hWall' | 'hCap' | 'hFan' | 'lampPower'>;
+const PRESET_DEFAULTS: PresetSettings = {
+  thermalSpeedup: DEFAULTS.thermalSpeedup, initLevel: DEFAULTS.initLevel, hWall: DEFAULTS.hWall, hCap: DEFAULTS.hCap,
+  hFan: DEFAULTS.hFan, lampPower: DEFAULTS.lampPower,
+};
+
+/** Parameters without a control that a preset may change; the others use the defaults. */
+type PresetParams = Pick<SimParams, 'Tsolid' | 'Tliquid'>;
+const presetParams = (): PresetParams => ({ Tsolid: DEFAULTS.Tsolid, Tliquid: DEFAULTS.Tliquid, ...PRESETS[settings.preset].params });
 
 /** What the controls show. */
 export const settings = reactive({
@@ -33,6 +55,8 @@ export const settings = reactive({
   /** heat: bulb power (W), room temperature (°C), cooling of the side glass and of the cap, and
    *  extra cooling of the cap and the top third (W/m²·K) */
   lampPower: DEFAULTS.lampPower, Troom: DEFAULTS.Troom, hWall: DEFAULTS.hWall, hCap: DEFAULTS.hCap, hFan: DEFAULTS.hFan,
+  /** thermal time-lapse: heat moves this many times faster */
+  thermalSpeedup: DEFAULTS.thermalSpeedup,
   L: DEFAULTS.L, H: DEFAULTS.H, nx: DEFAULTS.nx,
   /** wax pool depth as a fraction of the height, and a small ripple on it to seed instabilities (m) */
   initLevel: DEFAULTS.initLevel, initWaveAmp: 0,
@@ -73,6 +97,7 @@ function liveParams(): Partial<SimParams> {
     rho1: settings.rho1, mu1: settings.mu1, rho2: settings.rho2, mu2: settings.mu2, sigma: settings.sigma,
     wetting: settings.wetting, cfl: settings.cfl, capf: settings.capf,
     lampPower: settings.lampPower, Troom: settings.Troom, hWall: settings.hWall, hCap: settings.hCap, hFan: settings.hFan,
+    thermalSpeedup: settings.thermalSpeedup,
   };
 }
 /** All parameters; container size, resolution and the initial state need a reset. */
@@ -81,7 +106,7 @@ function allParams(): Partial<SimParams> {
   const coarse = Number(new URLSearchParams(location.search).get('coarse'));
   return {
     ...liveParams(), ...(coarse > 0 ? { coarseCells: coarse } : {}), L: settings.L, H: settings.H, nx: settings.nx,
-    ...startTemperatures(),
+    ...presetParams(), ...startTemperatures(),
     init: settings.preset === 'layers' ? 'layers' : 'flat', initLevel: settings.initLevel, initTilt: 0,
     initWaveAmp: settings.preset === 'layers' && !settings.initWaveAmp ? -0.001 : settings.initWaveAmp, initWaveMode: 2,   // -cos(2πx/L): one crest, in the middle
   };
@@ -89,10 +114,11 @@ function allParams(): Partial<SimParams> {
 
 /** Starting temperatures of the liquid and the wax for the chosen preset (°C). */
 function startTemperatures(): Partial<SimParams> {
-  if (settings.preset === 'cold') return { Tinit: settings.Troom, TinitWax: undefined };
-  const p = { ...DEFAULTS, ...liveParams(), L: settings.L, H: settings.H, nx: settings.nx };
+  if (settings.preset === 'cold') return { Tinit: settings.Troom, TinitSlope: 0, TinitWax: undefined };
+  if (settings.preset === 'fast') return { Tinit: 60, TinitSlope: -50, TinitWax: undefined };   // one profile for wax and liquid
+  const p = { ...DEFAULTS, ...liveParams(), ...presetParams(), L: settings.L, H: settings.H, nx: settings.nx };
   const Teq = warmEquilibrium(p, gridLayout(p).Hs);
-  return { Tinit: Teq, TinitWax: undefined };   // wax and liquid at one temperature
+  return { Tinit: Teq, TinitSlope: 0, TinitWax: undefined };   // wax and liquid at one temperature
 }
 
 function applyLive(): void { if (sim) Object.assign(sim.p, liveParams()); }
@@ -106,11 +132,14 @@ export function restart(): void {
 
 export function applyPreset(name: PresetName): void {
   settings.preset = name;
+  loadingSnapshot = true;   // the settings below change with the preset, then one restart
+  Object.assign(settings, PRESET_DEFAULTS, PRESETS[name].settings);
+  nextTick(() => { loadingSnapshot = false; });
   restart();
 }
 
 watch(() => [settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.wetting, settings.cfl, settings.capf,
-  settings.lampPower, settings.Troom, settings.hWall, settings.hCap, settings.hFan], applyLive);
+  settings.lampPower, settings.Troom, settings.hWall, settings.hCap, settings.hFan, settings.thermalSpeedup], applyLive);
 watch(() => [settings.L, settings.H, settings.nx, settings.initLevel], (now, before) => {
   if (loadingSnapshot || now.every((v, i) => v === before[i])) return;
   restart();
@@ -130,6 +159,7 @@ function useSnapshot(text: string): void {
   Object.assign(settings, {
     rho1: p.rho1, mu1: p.mu1, rho2: p.rho2, mu2: p.mu2, sigma: p.sigma, wetting: p.wetting,
     lampPower: p.lampPower, Troom: p.Troom, hWall: p.hWall, hCap: p.hCap, hFan: p.hFan, L: p.L, H: p.H, nx: p.nx, initLevel: p.initLevel,
+    thermalSpeedup: p.thermalSpeedup ?? 1,
   });
   sim!.loadState(s);
   hud.grid = sim!.nx + ' × ' + sim!.ny;

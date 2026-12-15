@@ -95,7 +95,7 @@ function copyProfile() {
 
     <fieldset>
       <legend>Heat</legend>
-      <RangeControl v-model="settings.lampPower" label="Bulb power" :min="0" :max="60" :step="1" :format="v => v.toFixed(0) + ' W'" />
+      <RangeControl v-model="settings.lampPower" label="Bulb power" :min="0" :max="150" :step="1" :format="v => v.toFixed(0) + ' W'" />
       <RangeControl v-model="settings.Troom" label="Room temperature" :min="10" :max="35" :step="0.5" :format="v => v.toFixed(1) + ' °C'" />
       <RangeControl v-model="settings.hWall" label="Cooling of the sides" :min="0" :max="60" :step="0.2" :format="v => v.toFixed(1) + ' W/m²K'" />
       <RangeControl v-model="settings.hCap" label="Cooling of the top" :min="0" :max="100" :step="1" :format="v => v.toFixed(0) + ' W/m²K'" />
@@ -104,6 +104,11 @@ function copyProfile() {
         Half of the bulb's power heats the liquid, evenly through the whole bottom tenth of the
         lamp, which sits inside the base. Above the base the glass and the cap lose heat to
         the room.
+      </p>
+      <RangeControl v-model="settings.thermalSpeedup" label="Thermal time-lapse" :min="1" :max="50" :step="1" :format="v => v.toFixed(0) + '×'" />
+      <p class="note">
+        Heat moves this many times faster; the flow does not. Real lamps take hours to warm up
+        and minutes per blob; 30× brings a blob up and down in about a minute.
       </p>
     </fieldset>
 
