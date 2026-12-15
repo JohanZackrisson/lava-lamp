@@ -271,6 +271,18 @@ export function crossoverTemperature(p: SimParams): number {
   return slope === 0 ? NaN : p.Tref + (p.rho2 - p.rho1) / slope;
 }
 
+/**
+ * Wax density at Tref (kg/m³) that puts the crossover at Tc, given the liquid's density and both
+ * expansion coefficients: ρ1 = ρ2·(1 - β2·(Tc - Tref)) / (1 - β1·(Tc - Tref)).
+ */
+export function waxDensityForCrossover(p: Pick<SimParams, 'rho2' | 'beta1' | 'beta2' | 'Tref'>, Tc: number): number {
+  return p.rho2 * (1 - p.beta2 * (Tc - p.Tref)) / (1 - p.beta1 * (Tc - p.Tref));
+}
+
+/** How much lighter the wax gets than the liquid per kelvin of warming (kg/m³·K): ρ1β1 - ρ2β2. */
+export const buoyancySensitivity = (p: Pick<SimParams, 'rho1' | 'rho2' | 'beta1' | 'beta2'>): number =>
+  p.rho1 * p.beta1 - p.rho2 * p.beta2;
+
 /** Molten fraction of the wax at temperature T (0 solid, 1 molten). */
 export const moltenFraction = (p: SimParams, T: number): number =>
   Math.min(1, Math.max(0, (T - p.Tsolid) / (p.Tliquid - p.Tsolid)));

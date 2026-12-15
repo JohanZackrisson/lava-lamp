@@ -3,7 +3,7 @@
 // The Vue components only read `settings` / `hud` and call the methods.
 
 import { nextTick, reactive, watch } from 'vue';
-import { DEFAULTS, WebGLSim, WebGPUSim, captureState, gridLayout, heatInput, parseState, serializeState, timeStepLimits, warmEquilibrium, type Solver, type SimParams, type ViewMode } from './sim';
+import { DEFAULTS, WebGLSim, WebGPUSim, captureState, crossoverTemperature, waxDensityForCrossover, gridLayout, heatInput, parseState, serializeState, timeStepLimits, warmEquilibrium, type Solver, type SimParams, type ViewMode } from './sim';
 
 export type PresetName = 'warm' | 'layers' | 'fast' | 'cold';
 
@@ -51,6 +51,9 @@ const presetParams = (): PresetParams => ({ Tsolid: DEFAULTS.Tsolid, Tliquid: DE
 export const settings = reactive({
   preset: 'warm' as PresetName,
   rho1: DEFAULTS.rho1, mu1: DEFAULTS.mu1, rho2: DEFAULTS.rho2, mu2: DEFAULTS.mu2, sigma: DEFAULTS.sigma,
+  /** buoyancy: expansion of the wax and of the liquid (1/K), and the temperature where their
+   *  densities cross (°C); the wax density rho1 follows from these */
+  beta1: DEFAULTS.beta1, beta2: DEFAULTS.beta2, crossover: crossoverTemperature(DEFAULTS),
   wetting: DEFAULTS.wetting,
   /** heat: bulb power (W), room temperature (°C), cooling of the side glass and of the cap, and
    *  extra cooling of the cap and the top third (W/m²·K) */
@@ -95,6 +98,7 @@ let getCanvas: () => HTMLCanvasElement;
 function liveParams(): Partial<SimParams> {
   return {
     rho1: settings.rho1, mu1: settings.mu1, rho2: settings.rho2, mu2: settings.mu2, sigma: settings.sigma,
+    beta1: settings.beta1, beta2: settings.beta2,
     wetting: settings.wetting, cfl: settings.cfl, capf: settings.capf,
     lampPower: settings.lampPower, Troom: settings.Troom, hWall: settings.hWall, hCap: settings.hCap, hFan: settings.hFan,
     thermalSpeedup: settings.thermalSpeedup,
@@ -138,7 +142,11 @@ export function applyPreset(name: PresetName): void {
   restart();
 }
 
-watch(() => [settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.wetting, settings.cfl, settings.capf,
+// the wax density keeps the crossover where it was set when the expansions or the liquid change
+watch(() => [settings.crossover, settings.beta1, settings.beta2, settings.rho2], () => {
+  settings.rho1 = waxDensityForCrossover({ ...DEFAULTS, ...settings }, settings.crossover);
+}, { flush: 'sync' });
+watch(() => [settings.beta1, settings.beta2, settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.wetting, settings.cfl, settings.capf,
   settings.lampPower, settings.Troom, settings.hWall, settings.hCap, settings.hFan, settings.thermalSpeedup], applyLive);
 watch(() => [settings.L, settings.H, settings.nx, settings.initLevel], (now, before) => {
   if (loadingSnapshot || now.every((v, i) => v === before[i])) return;
@@ -157,9 +165,11 @@ function useSnapshot(text: string): void {
   const s = parseState(text), p = s.params;
   loadingSnapshot = true;   // the settings below follow the snapshot without restarting
   Object.assign(settings, {
-    rho1: p.rho1, mu1: p.mu1, rho2: p.rho2, mu2: p.mu2, sigma: p.sigma, wetting: p.wetting,
+    rho2: p.rho2, mu1: p.mu1, mu2: p.mu2, sigma: p.sigma, wetting: p.wetting,
+    beta1: p.beta1, beta2: p.beta2, crossover: crossoverTemperature(p),
     lampPower: p.lampPower, Troom: p.Troom, hWall: p.hWall, hCap: p.hCap, hFan: p.hFan, L: p.L, H: p.H, nx: p.nx, initLevel: p.initLevel,
     thermalSpeedup: p.thermalSpeedup ?? 1,
+    rho1: p.rho1,   // last: exactly the snapshot's, not re-solved from the crossover
   });
   sim!.loadState(s);
   hud.grid = sim!.nx + ' × ' + sim!.ny;

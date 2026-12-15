@@ -5,7 +5,7 @@ import {
   PRESETS, applyPreset, hud, loadSnapshotFile, rememberSnapshot, restart, restoreSnapshot, runProfile, saveSnapshotFile,
   settings, toggleEngine, usingWebGLOnly, type PresetName,
 } from '../controller';
-import { DEFAULTS, crossoverTemperature, type ViewMode } from '../sim';
+import { buoyancySensitivity, type ViewMode } from '../sim';
 import RangeControl from './RangeControl.vue';
 import SegmentedControl from './SegmentedControl.vue';
 
@@ -24,8 +24,9 @@ const resolutions = [
 const waxViscosity = computed({ get: () => settings.mu1 * 1000, set: v => { settings.mu1 = v / 1000; } });
 const liquidViscosity = computed({ get: () => settings.mu2 * 1000, set: v => { settings.mu2 = v / 1000; } });
 const densityGap = computed(() => settings.rho1 - settings.rho2);
-// temperature at which the wax becomes lighter than the liquid
-const crossover = computed(() => crossoverTemperature({ ...DEFAULTS, rho1: settings.rho1, rho2: settings.rho2 }));
+// how much lighter than the liquid the wax gets per 10 °C of warming (kg/m³)
+const per10K = computed(() => 10 * buoyancySensitivity(settings));
+const percentPerK = (v: number) => (v * 100).toFixed(3) + ' %/°C';
 
 const fileInput = ref<HTMLInputElement | null>(null);
 function onFile(e: Event) {
@@ -71,13 +72,22 @@ function copyProfile() {
 
     <fieldset>
       <legend>Wax</legend>
-      <RangeControl v-model="settings.rho1" label="Density at 20 °C" :min="1015" :max="1035" :step="0.5" :format="v => v.toFixed(1) + ' kg/m³'" />
       <RangeControl v-model="waxViscosity" label="Viscosity" :min="5" :max="500" :step="5" :format="v => v.toFixed(0) + ' mPa·s'" />
       <RangeControl v-model="settings.initLevel" label="Amount (resets)" :min="0.05" :max="0.4" :step="0.01" :format="v => (v * 100).toFixed(0) + '% of height'" lazy />
+    </fieldset>
+
+    <fieldset>
+      <legend>Buoyancy</legend>
+      <RangeControl v-model="settings.beta1" label="Wax expansion" :min="0.0002" :max="0.004" :step="0.00001" :format="percentPerK" />
+      <RangeControl v-model="settings.beta2" label="Liquid expansion" :min="0.0002" :max="0.002" :step="0.00001" :format="percentPerK" />
+      <RangeControl v-model="settings.crossover" label="Crossover temperature" :min="35" :max="60" :step="0.1" :format="v => v.toFixed(1) + ' °C'" />
       <p class="note">
-        At 20 °C the wax is <b>{{ Math.abs(densityGap).toFixed(1) }} kg/m³ {{ densityGap >= 0 ? 'heavier' : 'lighter' }}</b>
-        than the liquid. It expands faster when warmed (0.068% per °C against 0.057%), so it becomes
-        the lighter one above <b>{{ crossover.toFixed(1) }} °C</b>.
+        Wax is <b>{{ Math.abs(per10K).toFixed(2) }} kg/m³ {{ per10K >= 0 ? 'lighter' : 'heavier' }}</b> than the
+        liquid per 10 °C above the crossover (and as much heavier below it). A bigger gap between
+        the two expansions makes the wax more sensitive to temperature, so blobs rise and fall faster.
+        The wax's density at 20 °C, <b>{{ settings.rho1.toFixed(1) }} kg/m³</b>
+        ({{ Math.abs(densityGap).toFixed(1) }} {{ densityGap >= 0 ? 'heavier' : 'lighter' }} than the liquid),
+        follows from these.
       </p>
     </fieldset>
 

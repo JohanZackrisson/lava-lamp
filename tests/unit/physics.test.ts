@@ -233,6 +233,18 @@ describe('wax behaviour', () => {
     expect(enthalpy(p, 0, p.Troom)).toBe(0);
   });
 
+  it('solves the wax density that puts the crossover at a chosen temperature', async () => {
+    const { crossoverTemperature, waxDensityForCrossover, buoyancySensitivity } = await import('../../src/sim/physics');
+    for (const [beta1, beta2, Tc] of [[6.8e-4, 5.7e-4, 50], [1.5e-3, 5.7e-4, 45], [4e-3, 2e-3, 35], [2e-4, 1e-3, 60]]) {
+      const p = { ...DEFAULTS, beta1, beta2 };
+      const rho1 = waxDensityForCrossover(p, Tc);
+      expect(crossoverTemperature({ ...p, rho1 })).toBeCloseTo(Tc, 9);
+    }
+    // the defaults round-trip to the default wax density
+    expect(waxDensityForCrossover(DEFAULTS, crossoverTemperature(DEFAULTS))).toBeCloseTo(DEFAULTS.rho1, 9);
+    expect(buoyancySensitivity(DEFAULTS)).toBeCloseTo(DEFAULTS.rho1 * DEFAULTS.beta1 - DEFAULTS.rho2 * DEFAULTS.beta2, 12);
+  });
+
   it('speeds heat up by the thermal time-lapse factor', async () => {
     const { enthalpy, heatCapacity } = await import('../../src/sim/physics');
     const p = { ...DEFAULTS }, q = { ...DEFAULTS, thermalSpeedup: 30 };
