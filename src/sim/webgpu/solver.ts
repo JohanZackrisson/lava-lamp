@@ -7,7 +7,7 @@
 
 import {
   DEFAULTS, SMALL_SOLVE_CELLS, gridLayout, multigridLevels, sorOmega, reductionChain,
-  stableTimeStep, advanceBy, bodyForcing, initialVolumeFraction, lampPeakFlux,
+  stableTimeStep, advanceBy, bodyForcing, initialVolumeFraction, lampPeakFlux, initialTemperature, referenceDensity,
   type SimParams, type LevelSize,
 } from '../physics';
 import type { Field, FieldName, PhaseTiming, ProfileResult, RenderView, SimStats, Solver } from '../types';
@@ -81,7 +81,7 @@ export class WebGPUSim implements Solver {
   private variants!: { redZero: GPUBuffer; red: GPUBuffer; black: GPUBuffer; stage: GPUBuffer[] };
   private bg!: BindGroups;
   private dispatchCount = 0;
-  /** both momentum components in one dispatch (needs 9 storage buffers per shader stage) */
+  /** both momentum components in one dispatch (needs 10 storage buffers per shader stage) */
   private get fuseMomentum(): boolean { return 'momentum' in this.pipelines; }
 
   private umax = 0;
@@ -104,7 +104,7 @@ export class WebGPUSim implements Solver {
     if (!navigator.gpu) throw new Error('WebGPU not available');
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) throw new Error('no WebGPU adapter');
-    // fused kernels may bind up to 9 storage buffers; ask for that where the adapter has it
+    // fused kernels may bind up to 10 storage buffers; ask for that where the adapter has it
     const maxStorage = Math.min(adapter.limits.maxStorageBuffersPerShaderStage, 10);
     const device = await adapter.requestDevice({ requiredLimits: { maxStorageBuffersPerShaderStage: maxStorage } });
     const sim = new WebGPUSim(device, adapter);
@@ -177,7 +177,7 @@ export class WebGPUSim implements Solver {
     this.readBusy = [false, false]; this.nextRead = 0;
 
     this.gridUniform = this.uniform([nx, ny, f(h), f(0), f(p.L / 2), f(this.Hs / 2), f(0), f(0)]);
-    this.paramsUniform = this.buffer(40, UNIFORM());
+    this.paramsUniform = this.buffer(48, UNIFORM());
     const variant = (color: number, zeroGuess: number, stage: number) => this.uniform([color, zeroGuess, stage, 0]);
     this.variants = {
       redZero: variant(0, 1, 0), red: variant(0, 0, 0), black: variant(1, 0, 0),
@@ -187,7 +187,7 @@ export class WebGPUSim implements Solver {
     const F0 = initialVolumeFraction(p, nx, ny, h, this.Hs);
     this.dev.queue.writeBuffer(this.F[0], 0, F0);
     this.V0 = F0.reduce((a, b) => a + b, 0);
-    this.dev.queue.writeBuffer(this.T[0], 0, new Float32Array(nx * ny).fill(p.Tinit));
+    this.dev.queue.writeBuffer(this.T[0], 0, initialTemperature(p, F0, nx, ny, h));
     this.buildBindGroups();
     this.setupRendering();
     this.generation++;
@@ -213,7 +213,7 @@ export class WebGPUSim implements Solver {
       this.bind('advect' + axis.toUpperCase(), { grid, params, Fs, Fstart: F[0], Vel: axis === 'x' ? U[0] : V[0], Fout });
     // stage 1 evaluates at U[0] and writes U[1]; stage 2 evaluates at U[2], with U[0] as the base
     const momentum = (k: number, Ueval: GPUBuffer, Veval: GPUBuffer): Bound[] => {
-      const common = { grid, params, variant: this.variants.stage[k], U: Ueval, V: Veval, Fs: Fnew, K: this.K, P: this.P };
+      const common = { grid, params, variant: this.variants.stage[k], U: Ueval, V: Veval, Fs: Fnew, K: this.K, P: this.P, Ts: this.T[1] };
       return this.fuseMomentum
         ? [this.bind('momentum', { ...common, Ubase: U[0], Uout: U[1], Vbase: V[0], Vout: V[1] })]
         : [this.bind('momentumU', { ...common, Ubase: U[0], Uout: U[1] }), this.bind('momentumV', { ...common, Vbase: V[0], Vout: V[1] })];
@@ -236,7 +236,7 @@ export class WebGPUSim implements Solver {
       heatReduce: H.slice(1).map((S, i) => this.bind('reduce', { red: S.uniform!, In: H[i].buf, Out: S.buf })),
       curvature: this.bind('curvature', { grid, params, Fs: Fnew, Kout: this.Kraw }),
       curvatureFill: this.bind('curvatureFill', { grid, Kin: this.Kraw, Kout: this.K }),
-      beta: this.bind('beta', { grid, params, Fs: Fnew, BetaX: L0.bx, BetaY: L0.by }),
+      beta: this.bind('beta', { grid, params, Fs: Fnew, Ts: this.T[1], BetaX: L0.bx, BetaY: L0.by }),
       coarsenBeta: this.levels.slice(1).map((L, i) =>
         this.bind('coarsenBeta', { lvl: L.uniform, FineX: this.levels[i].bx, FineY: this.levels[i].by, BetaX: L.bx, BetaY: L.by })),
       momentum: [momentum(0, U[0], V[0]), momentum(1, U[2], V[2])],
@@ -274,8 +274,8 @@ export class WebGPUSim implements Solver {
 
   /** Material constants and the body force at both RK stages; layout of struct Params. */
   private writeParams(dt: number): void {
-    const p = this.p, a = new Float32Array(40);
-    a.set([dt, p.rho1, p.rho2, p.mu1, p.mu2, p.sigma, 0.5 * (p.rho1 + p.rho2), p.noAdvection ? 0 : 1]);
+    const p = this.p, a = new Float32Array(48), rho0 = referenceDensity(p);
+    a.set([dt, p.rho1, p.rho2, p.mu1, p.mu2, p.sigma, rho0, p.noAdvection ? 0 : 1]);
     const stages = [[0, 1, dt], [0.5, 0.5, 0.5 * dt]];
     stages.forEach(([wOld, wNew, dtProj], k) => {
       const fo = bodyForcing(p, this.Hs);
@@ -285,6 +285,8 @@ export class WebGPUSim implements Solver {
     a.set([p.Troom, lampPeakFlux(p, this.nx, this.h), p.lampWidth * p.L, p.baseCover * this.Hs], 28);
     a.set([p.hWall, p.hCap, p.hFan, 0], 32);
     a.set([p.k1, p.k2, p.rho1 * p.cp1, p.rho2 * p.cp2], 36);
+    a.set([p.beta1, p.beta2, p.Tref, 0], 40);
+    a.set([p.rho1 - rho0, p.rho2 - rho0, 0, 0], 44);
     this.dev.queue.writeBuffer(this.paramsUniform, 0, a);
   }
 

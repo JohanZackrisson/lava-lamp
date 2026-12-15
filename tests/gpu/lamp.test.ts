@@ -24,7 +24,7 @@ async function waxHeight(sim: Awaited<ReturnType<(typeof engines)[number]['make'
 
 describe.each(engines)('$name', ({ make, available }) => {
   it.skipIf(!available)('keeps cold wax at rest at the bottom', async () => {
-    const sim = await make(lamp);
+    const sim = await make({ ...lamp, lampPower: 0 });   // the lamp switched off
     const y0 = await waxHeight(sim);
     sim.advance(2, 1000);
     expect((await sim.computeStats()).umax).toBeLessThan(1e-4);

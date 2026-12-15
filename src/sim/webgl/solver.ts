@@ -17,7 +17,7 @@
 
 import {
   DEFAULTS, DIRECT_SOLVE_CELLS, gridLayout, multigridLevels, sorOmega, reductionChain,
-  stableTimeStep, advanceBy, bodyForcing, initialVolumeFraction, lampPeakFlux,
+  stableTimeStep, advanceBy, bodyForcing, initialVolumeFraction, lampPeakFlux, initialTemperature, referenceDensity,
   type SimParams, type LevelSize,
 } from '../physics';
 import type { Field, FieldName, ProfileResult, RenderView, SimStats, Solver } from '../types';
@@ -105,7 +105,7 @@ export class WebGLSim implements Solver {
     const F0 = initialVolumeFraction(p, nx, ny, h, this.Hs);
     k.upload(this.F[0], F0);
     this.V0 = F0.reduce((a, b) => a + b, 0);
-    k.upload(this.T[0], new Float32Array(nx * ny).fill(p.Tinit));
+    k.upload(this.T[0], initialTemperature(p, F0, nx, ny, h));
     this.generation++;
     this.time = 0; this.steps = 0; this.dtLast = 0;
     this.umax = 0; this.prevUmax = 0; this.volume0 = undefined;
@@ -125,7 +125,11 @@ export class WebGLSim implements Solver {
   private get gridSize(): [number, number] { return [this.nx, this.ny]; }
   private get material() {
     const p = this.p;
-    return { rho1: p.rho1, rho2: p.rho2, mu1: p.mu1, mu2: p.mu2, sigma: p.sigma, rho0: 0.5 * (p.rho1 + p.rho2) };
+    const rho0 = referenceDensity(p);
+    return {
+      rho1: p.rho1, rho2: p.rho2, mu1: p.mu1, mu2: p.mu2, sigma: p.sigma,
+      b1: p.beta1, b2: p.beta2, Tref: p.Tref, d1: p.rho1 - rho0, d2: p.rho2 - rho0,
+    };
   }
   /** Uniforms of the heat kernels (the HEAT block in shaders.ts). */
   private get heatUniforms() {
@@ -191,7 +195,7 @@ export class WebGLSim implements Solver {
   private momentum(s: MomentumStage): void {
     const f = bodyForcing(this.p, this.Hs);
     const uniforms = {
-      N: this.gridSize, h: this.h, tU: s.U, tV: s.V, tUbase: s.Ubase, tVbase: s.Vbase, tF: s.F, tK: this.K, tP: this.P[0],
+      N: this.gridSize, h: this.h, tU: s.U, tV: s.V, tUbase: s.Ubase, tVbase: s.Vbase, tF: s.F, tK: this.K, tP: this.P[0], tT: this.T[0],
       wOld: s.wOld, wNew: s.wNew, dt: s.dt, dtProj: s.wNew * s.dt, advect: this.p.noAdvection ? 0 : 1,
       gEff: f.G, omega: f.thd, alpha: f.thdd, pivot: f.pivot, ...this.material,
     };
@@ -201,9 +205,10 @@ export class WebGLSim implements Solver {
 
   /** β = 1/ρ on the faces of every multigrid level. Depends only on F, so once per step. */
   private densityCoefficients(F: Texture): void {
-    const k = this.k, p = this.p, lv = this.levels, L0 = lv[0];
-    k.run('betaX', L0.bx, { N: [L0.w, L0.h], tF: F, rho1: p.rho1, rho2: p.rho2 });
-    k.run('betaY', L0.by, { N: [L0.w, L0.h], tF: F, rho1: p.rho1, rho2: p.rho2 });
+    const k = this.k, lv = this.levels, L0 = lv[0];
+    const u = { N: [L0.w, L0.h], tF: F, tT: this.T[0], ...this.material };
+    k.run('betaX', L0.bx, u);
+    k.run('betaY', L0.by, u);
     for (let l = 1; l < lv.length; l++) {
       k.run('coarsenBetaX', lv[l].bx, { N: [lv[l].w, lv[l].h], tBeta: lv[l - 1].bx });
       k.run('coarsenBetaY', lv[l].by, { N: [lv[l].w, lv[l].h], tBeta: lv[l - 1].by });

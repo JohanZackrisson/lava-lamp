@@ -32,9 +32,18 @@ export interface SimParams {
   /** height of the initial flat interface, as a fraction of the container height */
   initLevel: number;
   initTilt: number; initWaveAmp: number; initWaveMode: number; dropR: number;
-  // ---- heat (milestone 3: temperature is carried and conducted, but does not yet move the liquids)
+  // ---- heat
   /** room temperature, and the temperature everything starts at (°C) */
   Troom: number; Tinit: number;
+  /** if set, the wax starts at this temperature instead (°C) */
+  TinitWax?: number;
+  /** initial temperature gradient upwards (K/m), and a ripple of this amplitude (K), cos(initWaveMode·πx/L) */
+  TinitSlope: number; TinitWave: number;
+  /**
+   * Density with temperature: ρ_i(T) = ρ_i·(1 - β_i·(T - Tref)), with rho1, rho2 the densities at
+   * Tref. β1, β2: volumetric expansion coefficients of the wax and the liquid (1/K).
+   */
+  Tref: number; beta1: number; beta2: number;
   /** specific heat capacity of the wax and of the liquid (J/kg·K) */
   cp1: number; cp2: number;
   /** thermal conductivity of the wax and of the liquid (W/m·K) */
@@ -66,6 +75,9 @@ export const DEFAULTS: SimParams = {
 
   // heat (docs/PLAN.md, "Properties" and "Heat source at the bottom and cooling at the top")
   Troom: 22, Tinit: 22,        // Mathmos: 20–24 °C rooms work best
+  TinitSlope: 0, TinitWave: 0,
+  Tref: 20,                    // rho1, rho2 are the densities at 20 °C
+  beta1: 6.8e-4, beta2: 5.7e-4,   // Walker's patent (US3570156): the wax expands faster, so the densities cross at 50 °C
   cp1: 2500, cp2: 3800,        // paraffin 2.1–2.9 J/g·K; water with 30% glycol (estimate)
   k1: 0.2, k2: 0.5,            // estimates
   lampPower: 35, lampEff: 0.5, lampWidth: 0.15,   // 35 W bulb (Mathmos Astro), half of it into the liquid
@@ -197,6 +209,31 @@ export function lampPeakFlux(p: SimParams, nx: number, h: number): number {
   let sum = 0;
   for (let i = 0; i < nx; i++) sum += Math.exp(-(((i + 0.5) * h - p.L / 2) ** 2) / (2 * s * s)) * h;
   return heatInput(p) / sum;
+}
+
+/** Density of the wax (i = 1) or the liquid (i = 2) at temperature T (kg/m³). */
+export function densityAt(p: SimParams, i: 1 | 2, T: number): number {
+  return i === 1 ? p.rho1 * (1 - p.beta1 * (T - p.Tref)) : p.rho2 * (1 - p.beta2 * (T - p.Tref));
+}
+
+/** Temperature at which wax and liquid have the same density (°C); NaN if they never do. */
+export function crossoverTemperature(p: SimParams): number {
+  const slope = p.rho2 * p.beta2 - p.rho1 * p.beta1;   // ρ1(T) - ρ2(T) = (ρ1 - ρ2) + slope·(T - Tref)
+  return slope === 0 ? NaN : p.Tref + (p.rho2 - p.rho1) / slope;
+}
+
+/** Reference density subtracted from the gravity term (the hydrostatic part goes into the pressure). */
+export const referenceDensity = (p: SimParams): number => 0.5 * (p.rho1 + p.rho2);
+
+/** Initial temperature in every cell (°C), given the initial wax fraction. */
+export function initialTemperature(p: SimParams, F: Float32Array, nx: number, ny: number, h: number): Float32Array<ArrayBuffer> {
+  const T = new Float32Array(nx * ny), k = (p.initWaveMode || 1) * Math.PI / p.L;
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const x = (i + 0.5) * h, y = (j + 0.5) * h, f = F[j * nx + i];
+    const liquid = p.Tinit + (p.TinitSlope || 0) * y + (p.TinitWave || 0) * Math.cos(k * x);
+    T[j * nx + i] = p.TinitWax === undefined ? liquid : f * p.TinitWax + (1 - f) * liquid;
+  }
+  return T;
 }
 
 /** Volumetric heat capacity ρ·c_p of a cell with wax fraction F (J/m³·K). */

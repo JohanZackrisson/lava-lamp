@@ -13,21 +13,25 @@ behaves like a real lamp.
 
 ## Status
 
-Milestones 1 and 3 of 6 (see the build plan in docs/PLAN.md) are done:
+Milestones 1, 3 and 4 of 6 (see the build plan in docs/PLAN.md) are done:
 
 - **1:** liquid-sim's solver, without the tank motion, phone tilt and ray-traced look, with the
   liquids renamed to wax (liquid 1, `F` is the wax fraction) and glycol-water (liquid 2), in a
   plain rectangular container 10 cm wide and 30 cm tall.
 - **3:** a temperature field. The bulb heats the bottom, the glass and the cap lose heat to the
-  room, and the flow carries the heat. The *Heat* view shows it. Temperature does not yet change
-  the densities, so the wax density is still fixed: cold wax rests at the bottom, and wax made
-  lighter than the liquid breaks out of the pool and rises in plumes.
+  room, and the flow carries the heat. The *Heat* view shows it.
+- **4:** buoyancy from temperature. Each liquid's density falls linearly as it warms, the wax's
+  faster, so the wax turns lighter than the liquid above about 50 °C. In the warm-lamp start
+  (everything at 45 °C) the bulb heats the bottom of the pool, plumes of wax rise, and after
+  about two and a half minutes the whole pool lifts off the bottom: the wax is still as runny
+  cold as warm, and nothing (no coil yet) holds the pool down. Milestone 5 adds both.
 
 Milestone 2, the lamp-shaped bottle, is parked: the first attempt (cells outside the glass made
 solid, a staircase wall) lets a flow start along the stepped walls in liquid that should stay
 still. Heat came first because it matters more.
 
-Next: milestone 4, buoyancy from temperature, so the heat drives the wax.
+Next: milestone 5, wax behaviour (viscosity and melting with temperature, the coil, blobs that
+bounce), or back to the bottle shape.
 
 ## Getting started
 
@@ -100,6 +104,13 @@ the wall, so the steady state of a slab heated below and cooled above is exact a
 centres. The solvers report the heat stored above room temperature, the heat lost now, and the
 hottest and coldest cell, and the page shows them.
 
+**Buoyancy.** Each liquid's density is `ρ_i(T) = ρ_i·(1 - β_i·(T - Tref))`, with `rho1`,
+`rho2` the densities at `Tref` = 20 °C and β from Walker's patent (wax 6.8e-4, liquid
+5.7e-4 per K). Gravity acts on the difference from a fixed reference density (the rest of the
+weight goes into the pressure), computed as a difference directly so 32-bit floats keep the
+parts per million that drive the flow. The pressure equation and the inertia use the full
+density.
+
 Heat is carried as temperature, so where wax and liquid (with different heat capacities) swap
 places, the total heat is conserved only approximately; without flow the balance is exact.
 
@@ -128,6 +139,7 @@ results on every machine. Set `HARDWARE_GPU=1` to run them on the graphics card 
 | `tests/gpu/engines-agree.test.ts` | WebGL2 and WebGPU give the same fields (pressure up to a constant) after 300 steps |
 | `tests/gpu/solver.test.ts` | reset, changing the grid, changing parameters while running, the CFL time-step limit |
 | `tests/gpu/heat.test.ts` | conduction reaches the exact steady profile of a slab heated below and cooled above (within 0.2%); stored heat changes by exactly heat in minus heat out; the flow carries heat without new hot or cold spots and keeps a uniform temperature uniform; both engines give the same temperature field |
+| `tests/gpu/buoyancy.test.ts` | a layer heated from below starts to convect within 5% of the textbook Rayleigh number (1296, fixed flux below, fixed temperature above); a wax blob warmer than 50 °C rises, a cooler one sinks, one at the crossover stays still; a liquid warmer above than below stays at rest |
 | `tests/gpu/lamp.test.ts` | with the lamp's liquids: cold wax rests at the bottom; wax lighter than the liquid rises out of the pool, and does not touch the side walls when the liquid wets the glass |
 
 The solver tests keep liquid-sim's water and oil (`tests/shared/reference.ts`), so the reused

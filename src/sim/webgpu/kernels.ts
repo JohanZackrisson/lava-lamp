@@ -29,6 +29,8 @@ struct Params {               // rewritten before every step
   heatA: vec4f,               // Troom, q0 (peak lamp flux), lampS (its width, m), baseY (top of the insulated part, m)
   heatB: vec4f,               // hWall, hCap, hFan, -
   heatC: vec4f,               // k1, k2, rho1·cp1, rho2·cp2
+  buoy: vec4f,                // beta1, beta2 (expansion, 1/K), Tref, -
+  dev: vec4f,                 // rho1 - rho0, rho2 - rho0 (densities at Tref minus the reference density), -, -
 };
 struct Level { nx: i32, ny: i32, coarseNx: i32, coarseNy: i32, h: f32, _pad: f32, sorOmega: f32, _pad2: f32 };
 struct Reduce { nx: i32, ny: i32, inNx: i32, inNy: i32 };
@@ -318,8 +320,17 @@ KERNELS.curvatureFill = {
 };
 
 // ---------- momentum ----------
-const MOMENTUM_COMMON = CELL_AT + `
-fn density(F0: f32) -> f32 { let F = clamp(F0, 0.0, 1.0); return F * params.rho1 + (1.0 - F) * params.rho2; }
+// density of a cell with wax fraction F at temperature T, and the same minus the reference density
+const DENSITY_T = `
+fn density(F0: f32, T: f32) -> f32 {
+  let F = clamp(F0, 0.0, 1.0); let dT = T - params.buoy.z;
+  return F * params.rho1 * (1.0 - params.buoy.x * dT) + (1.0 - F) * params.rho2 * (1.0 - params.buoy.y * dT);
+}
+fn densityDev(F0: f32, T: f32) -> f32 {
+  let F = clamp(F0, 0.0, 1.0); let dT = T - params.buoy.z;
+  return F * (params.dev.x - params.rho1 * params.buoy.x * dT) + (1.0 - F) * (params.dev.y - params.rho2 * params.buoy.y * dT);
+}`;
+const MOMENTUM_COMMON = CELL_AT + TEMP_AT + DENSITY_T + `
 fn viscosity(F0: f32) -> f32 { let F = clamp(F0, 0.0, 1.0); return F * params.mu1 + (1.0 - F) * params.mu2; }
 fn muCell(i: i32, j: i32) -> f32 { return viscosity(cellAt(vec2i(i, j))); }
 fn muCorner(i: i32, j: i32) -> f32 { return 4.0 / (1.0 / muCell(i-1, j-1) + 1.0 / muCell(i, j-1) + 1.0 / muCell(i-1, j) + 1.0 / muCell(i, j)); }
@@ -340,7 +351,7 @@ fn upwind3(um2: f32, um1: f32, u0: f32, up1: f32, up2: f32, a: f32) -> f32 {
 fn faceCurvature(ka: vec4f, kb: vec4f) -> f32 { let w = ka.y + kb.y; return select(0.0, (ka.x * ka.y + kb.x * kb.y) / w, w > 0.0); }
 `;
 const MOMENTUM_BINDINGS: Binding[] = [['grid', 'grid'], ['params', 'params'], ['variant', 'variant'],
-  ['U', 'read'], ['V', 'read'], ['Fs', 'read'], ['K', 'read4'], ['P', 'read']];
+  ['U', 'read'], ['V', 'read'], ['Fs', 'read'], ['K', 'read4'], ['P', 'read'], ['Ts', 'read']];
 
 const MOMENTUM_U = `
   if (c.x > nx || c.y >= ny) { return; }
@@ -351,14 +362,14 @@ const MOMENTUM_U = `
   let u0 = Ug(i, j);
   let vbar = 0.25 * (Vg(i-1, j) + Vg(i, j) + Vg(i-1, j+1) + Vg(i, j+1));
   let adv = (upwind3(Ug(i-2,j), Ug(i-1,j), u0, Ug(i+1,j), Ug(i+2,j), u0) + upwind3(Ug(i,j-2), Ug(i,j-1), u0, Ug(i,j+1), Ug(i,j+2), vbar)) / h;
-  let Fl = cellAt(vec2i(i-1, j)); let Fr = cellAt(vec2i(i, j));
-  let rho = 0.5 * (density(Fl) + density(Fr));
+  let Fl = cellAt(vec2i(i-1, j)); let Fr = cellAt(vec2i(i, j)); let Tl = tAt(vec2i(i-1, j)); let Tr = tAt(vec2i(i, j));
+  let rho = 0.5 * (density(Fl, Tl) + density(Fr, Tr));
   let txr = 2.0 * muCell(i, j) * (Ug(i+1, j) - u0) / h; let txl = 2.0 * muCell(i-1, j) * (u0 - Ug(i-1, j)) / h;
   let visc = ((txr - txl) + (tauxy(i, j+1) - tauxy(i, j))) / (h * rho);
   let kf = faceCurvature(K[(i-1) + j * nx], K[i + j * nx]);
   let tension = params.sigma * kf * (Fr - Fl) / (h * rho);
   let r = vec2f(f32(i) * h, (f32(j) + 0.5) * h) - grid.pivot;
-  let body = (1.0 - params.rho0 / rho) * S.gEff.x + S.alpha * r.y + S.omega * S.omega * r.x + 2.0 * S.omega * vbar;
+  let body = 0.5 * (densityDev(Fl, Tl) + densityDev(Fr, Tr)) / rho * S.gEff.x + S.alpha * r.y + S.omega * S.omega * r.x + 2.0 * S.omega * vbar;
   let gradP = (P[i + j * nx] - P[(i-1) + j * nx]) / (h * rho);
   let rhs = -params.advect * adv + visc + tension + body;
   Uout[o] = S.wOld * Ubase[o] + S.wNew * (u0 + dt * rhs) - S.dtProj * gradP;`;
@@ -371,39 +382,38 @@ const MOMENTUM_V = `
   let v0 = Vg(i, j);
   let ubar = 0.25 * (Ug(i, j-1) + Ug(i+1, j-1) + Ug(i, j) + Ug(i+1, j));
   let adv = (upwind3(Vg(i-2,j), Vg(i-1,j), v0, Vg(i+1,j), Vg(i+2,j), ubar) + upwind3(Vg(i,j-2), Vg(i,j-1), v0, Vg(i,j+1), Vg(i,j+2), v0)) / h;
-  let Fb = cellAt(vec2i(i, j-1)); let Ft = cellAt(vec2i(i, j));
-  let rho = 0.5 * (density(Fb) + density(Ft));
+  let Fb = cellAt(vec2i(i, j-1)); let Ft = cellAt(vec2i(i, j)); let Tb = tAt(vec2i(i, j-1)); let Tt = tAt(vec2i(i, j));
+  let rho = 0.5 * (density(Fb, Tb) + density(Ft, Tt));
   let tyt = 2.0 * muCell(i, j) * (Vg(i, j+1) - v0) / h; let tyb = 2.0 * muCell(i, j-1) * (v0 - Vg(i, j-1)) / h;
   let visc = ((tyt - tyb) + (tauxy(i+1, j) - tauxy(i, j))) / (h * rho);
   let kf = faceCurvature(K[i + (j-1) * nx], K[i + j * nx]);
   let tension = params.sigma * kf * (Ft - Fb) / (h * rho);
   let r = vec2f((f32(i) + 0.5) * h, f32(j) * h) - grid.pivot;
-  let body = (1.0 - params.rho0 / rho) * S.gEff.y - S.alpha * r.x + S.omega * S.omega * r.y - 2.0 * S.omega * ubar;
+  let body = 0.5 * (densityDev(Fb, Tb) + densityDev(Ft, Tt)) / rho * S.gEff.y - S.alpha * r.x + S.omega * S.omega * r.y - 2.0 * S.omega * ubar;
   let gradP = (P[i + j * nx] - P[i + (j-1) * nx]) / (h * rho);
   let rhs = -params.advect * adv + visc + tension + body;
   Vout[o] = S.wOld * Vbase[o] + S.wNew * (v0 + dt * rhs) - S.dtProj * gradP;`;
 KERNELS.momentumU = { bindings: [...MOMENTUM_BINDINGS, ['Ubase', 'read'], ['Uout', 'write']], src: MOMENTUM_COMMON + onGrid(MOMENTUM_U) };
 KERNELS.momentumV = { bindings: [...MOMENTUM_BINDINGS, ['Vbase', 'read'], ['Vout', 'write']], src: MOMENTUM_COMMON + onGrid(MOMENTUM_V) };
-// both components in one dispatch over (nx + 1) × (ny + 1); needs 9 storage buffers, so only
-// where the device allows more than WebGPU's guaranteed 8
+// both components in one dispatch over (nx + 1) × (ny + 1); needs 10 storage buffers, so only
+// where the device allows more than WebGPU's guaranteed 8 (the separate kernels need 8)
 KERNELS.momentum = {
   bindings: [...MOMENTUM_BINDINGS, ['Ubase', 'read'], ['Uout', 'write'], ['Vbase', 'read'], ['Vout', 'write']],
   src: MOMENTUM_COMMON + fusedOnGrid([MOMENTUM_U, MOMENTUM_V]),
 };
 
 // ---------- pressure projection and multigrid ----------
-const DENSITY = `fn density(F0: f32) -> f32 { let F = clamp(F0, 0.0, 1.0); return F * params.rho1 + (1.0 - F) * params.rho2; }`;
 KERNELS.beta = {       // β on the x and y faces, one dispatch over (nx + 1) × (ny + 1)
-  bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['BetaX', 'write'], ['BetaY', 'write']],
-  src: CELL_AT + DENSITY + fusedOnGrid([`
+  bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Ts', 'read'], ['BetaX', 'write'], ['BetaY', 'write']],
+  src: CELL_AT + TEMP_AT + DENSITY_T + fusedOnGrid([`
   if (c.x > nx || c.y >= ny) { return; }
   let o = c.x + c.y * (nx + 1);
   if (c.x == 0 || c.x == nx) { BetaX[o] = 0.0; return; }
-  BetaX[o] = 2.0 / (density(cellAt(c - vec2i(1, 0))) + density(cellAt(c)));`, `
+  BetaX[o] = 2.0 / (density(cellAt(c - vec2i(1, 0)), tAt(c - vec2i(1, 0))) + density(cellAt(c), tAt(c)));`, `
   if (c.x >= nx || c.y > ny) { return; }
   let o = c.x + c.y * nx;
   if (c.y == 0 || c.y == ny) { BetaY[o] = 0.0; return; }
-  BetaY[o] = 2.0 / (density(cellAt(c - vec2i(0, 1))) + density(cellAt(c)));`]),
+  BetaY[o] = 2.0 / (density(cellAt(c - vec2i(0, 1)), tAt(c - vec2i(0, 1))) + density(cellAt(c), tAt(c)));`]),
 };
 // dispatched over (w + 1) × (h + 1) with the coarse level's uniforms; the fine level is twice as large
 KERNELS.coarsenBeta = {

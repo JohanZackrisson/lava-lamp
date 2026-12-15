@@ -5,30 +5,31 @@
 import { nextTick, reactive, watch } from 'vue';
 import { DEFAULTS, WebGLSim, WebGPUSim, heatInput, timeStepLimits, type Solver, type SimParams, type ViewMode } from './sim';
 
-export type PresetName = 'cold' | 'light';
+export type PresetName = 'warm' | 'cold';
 
 /**
- * Starting states. There is no temperature yet (milestone 3), so the wax density is fixed:
- *   cold:  the wax as it is at room temperature, slightly denser than the liquid: it rests at the
- *          bottom, as in a lamp that is switched off.
- *   light: the wax made 0.3% lighter than the liquid, as it is when warm: the pool is unstable
- *          (Rayleigh–Taylor) and breaks up into rising plumes and blobs.
+ * Starting states (temperatures in °C):
+ *   warm: a lamp that has been on for a while: everything at 45 °C, just below the 50 °C at which
+ *         the wax becomes lighter than the liquid. The bulb soon lifts the bottom of the pool past it.
+ *   cold: a lamp just switched on in a 22 °C room. Warming up takes an hour or more of simulated time.
  */
-export const PRESETS: Record<PresetName, { label: string; rho1: number; initWaveAmp: number }> = {
-  cold:  { label: 'Cold wax: rests at the bottom', rho1: DEFAULTS.rho1, initWaveAmp: 0 },
-  light: { label: 'Wax lighter than the liquid: rises', rho1: 1022, initWaveAmp: -0.002 },
+export const PRESETS: Record<PresetName, { label: string; Tstart: number }> = {
+  warm: { label: 'Warm lamp (45 °C)', Tstart: 45 },
+  cold: { label: 'Cold lamp, just switched on', Tstart: DEFAULTS.Troom },
 };
 
 /** What the controls show. */
 export const settings = reactive({
-  preset: 'light' as PresetName,
+  preset: 'warm' as PresetName,
+  /** temperature everything starts at (°C) */
+  Tstart: PRESETS.warm.Tstart,
   rho1: DEFAULTS.rho1, mu1: DEFAULTS.mu1, rho2: DEFAULTS.rho2, mu2: DEFAULTS.mu2, sigma: DEFAULTS.sigma,
   wetting: DEFAULTS.wetting,
   /** heat: bulb power (W), room temperature (°C), extra cooling at the top (W/m²·K) */
   lampPower: DEFAULTS.lampPower, Troom: DEFAULTS.Troom, hFan: DEFAULTS.hFan,
   L: DEFAULTS.L, H: DEFAULTS.H, nx: DEFAULTS.nx,
   /** wax pool depth as a fraction of the height, and a small ripple on it to seed instabilities (m) */
-  initLevel: DEFAULTS.initLevel, initWaveAmp: -0.002,
+  initLevel: DEFAULTS.initLevel, initWaveAmp: 0,
   view: 0 as ViewMode,
   speed: 1,
   /** time-step limits: advective Courant number, and factor on the capillary limit */
@@ -72,7 +73,7 @@ function allParams(): Partial<SimParams> {
   const coarse = Number(new URLSearchParams(location.search).get('coarse'));
   return {
     ...liveParams(), ...(coarse > 0 ? { coarseCells: coarse } : {}), L: settings.L, H: settings.H, nx: settings.nx,
-    Tinit: settings.Troom,   // the lamp starts cold, at room temperature
+    Tinit: settings.Tstart,
     init: 'flat', initLevel: settings.initLevel, initTilt: 0, initWaveAmp: settings.initWaveAmp, initWaveMode: 2,   // -cos(2πx/L): one crest, in the middle
   };
 }
@@ -89,8 +90,7 @@ export function restart(): void {
 export function applyPreset(name: PresetName): void {
   const p = PRESETS[name];
   settings.preset = name;
-  settings.rho1 = p.rho1;
-  settings.initWaveAmp = p.initWaveAmp;
+  settings.Tstart = p.Tstart;
   restart();
 }
 

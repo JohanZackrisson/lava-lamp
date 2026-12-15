@@ -280,18 +280,25 @@ void main(){
 }`,
 };
 
+// Density of a cell with wax fraction F at temperature T: each liquid expands linearly with T.
+const DENSITY_T = `
+float density(float F, float T){ F = clamp(F,0.0,1.0); float dT = T - Tref; return F*rho1*(1.0-b1*dT) + (1.0-F)*rho2*(1.0-b2*dT); }`;
+
 // ---------- momentum ----------
 // One RK stage for a face velocity:  out = wOld·base + wNew·(u + dt·RHS(u)) - dtProj·∇P/ρ
 // where RHS = -advection + viscous stress + surface tension + body forces.
 // Stage 1: wOld = 0, wNew = 1.  Stage 2: wOld = wNew = 1/2.
 const MOMENTUM_COMMON = HEADER + `
-uniform sampler2D tU, tV, tUbase, tVbase, tF, tK, tP;
+uniform sampler2D tU, tV, tUbase, tVbase, tF, tK, tP, tT;
 uniform float wOld, wNew, dt, dtProj, advect;
-uniform float rho1, rho2, mu1, mu2, sigma, rho0;
+uniform float rho1, rho2, mu1, mu2, sigma;
+uniform float b1, b2, Tref, d1, d2;   // expansion coefficients, their reference temperature, rho1 - rho0, rho2 - rho0
 uniform vec2 gEff;            // gravity, in container coordinates
 uniform float omega, alpha;   // rotation rate and acceleration (0: the container stands still)
 uniform vec2 pivot;
-float density(float F){ F = clamp(F,0.0,1.0); return F*rho1 + (1.0-F)*rho2; }
+` + DENSITY_T + `
+// density minus the reference density rho0, computed without subtracting two large numbers
+float densityDev(float F, float T){ F = clamp(F,0.0,1.0); float dT = T - Tref; return F*(d1 - rho1*b1*dT) + (1.0-F)*(d2 - rho2*b2*dT); }
 float viscosity(float F){ F = clamp(F,0.0,1.0); return F*mu1 + (1.0-F)*mu2; }
 float Fcell(int i,int j){ return cellAt(tF, ivec2(i,j)); }
 float muCell(int i,int j){ return viscosity(Fcell(i,j)); }
@@ -325,15 +332,15 @@ void main(){
   float u0 = Ug(i,j);
   float vbar = 0.25*(Vg(i-1,j)+Vg(i,j)+Vg(i-1,j+1)+Vg(i,j+1));
   float adv = (upwind3(Ug(i-2,j),Ug(i-1,j),u0,Ug(i+1,j),Ug(i+2,j),u0) + upwind3(Ug(i,j-2),Ug(i,j-1),u0,Ug(i,j+1),Ug(i,j+2),vbar))/h;
-  float Fl = Fcell(i-1,j), Fr = Fcell(i,j);
-  float rho = 0.5*(density(Fl)+density(Fr));
+  float Fl = Fcell(i-1,j), Fr = Fcell(i,j), Tl = cellAt(tT,ivec2(i-1,j)), Tr = cellAt(tT,ivec2(i,j));
+  float rho = 0.5*(density(Fl,Tl)+density(Fr,Tr));
   float txr = 2.0*muCell(i,j)*(Ug(i+1,j)-u0)/h, txl = 2.0*muCell(i-1,j)*(u0-Ug(i-1,j))/h;
   float visc = ((txr-txl) + (tauxy(i,j+1)-tauxy(i,j)))/(h*rho);
   float kf = faceCurvature(texelFetch(tK,ivec2(i-1,j),0), texelFetch(tK,ivec2(i,j),0));
   float tension = sigma*kf*(Fr-Fl)/(h*rho);
   vec2 r = vec2(float(i)*h, (float(j)+0.5)*h) - pivot;
   // reduced gravity + Euler + centrifugal + Coriolis
-  float body = (1.0 - rho0/rho)*gEff.x + alpha*r.y + omega*omega*r.x + 2.0*omega*vbar;
+  float body = 0.5*(densityDev(Fl,Tl)+densityDev(Fr,Tr))/rho*gEff.x + alpha*r.y + omega*omega*r.x + 2.0*omega*vbar;
   float gradP = (texelFetch(tP,ivec2(i,j),0).r - texelFetch(tP,ivec2(i-1,j),0).r)/(h*rho);
   float rhs = -advect*adv + visc + tension + body;
   o = vec4(wOld*texelFetch(tUbase,c,0).r + wNew*(u0 + dt*rhs) - dtProj*gradP, 0,0,0);
@@ -346,14 +353,14 @@ void main(){
   float v0 = Vg(i,j);
   float ubar = 0.25*(Ug(i,j-1)+Ug(i+1,j-1)+Ug(i,j)+Ug(i+1,j));
   float adv = (upwind3(Vg(i-2,j),Vg(i-1,j),v0,Vg(i+1,j),Vg(i+2,j),ubar) + upwind3(Vg(i,j-2),Vg(i,j-1),v0,Vg(i,j+1),Vg(i,j+2),v0))/h;
-  float Fb = Fcell(i,j-1), Ft = Fcell(i,j);
-  float rho = 0.5*(density(Fb)+density(Ft));
+  float Fb = Fcell(i,j-1), Ft = Fcell(i,j), Tb = cellAt(tT,ivec2(i,j-1)), Tt = cellAt(tT,ivec2(i,j));
+  float rho = 0.5*(density(Fb,Tb)+density(Ft,Tt));
   float tyt = 2.0*muCell(i,j)*(Vg(i,j+1)-v0)/h, tyb = 2.0*muCell(i,j-1)*(v0-Vg(i,j-1))/h;
   float visc = ((tyt-tyb) + (tauxy(i+1,j)-tauxy(i,j)))/(h*rho);
   float kf = faceCurvature(texelFetch(tK,ivec2(i,j-1),0), texelFetch(tK,ivec2(i,j),0));
   float tension = sigma*kf*(Ft-Fb)/(h*rho);
   vec2 r = vec2((float(i)+0.5)*h, float(j)*h) - pivot;
-  float body = (1.0 - rho0/rho)*gEff.y - alpha*r.x + omega*omega*r.y - 2.0*omega*ubar;
+  float body = 0.5*(densityDev(Fb,Tb)+densityDev(Ft,Tt))/rho*gEff.y - alpha*r.x + omega*omega*r.y - 2.0*omega*ubar;
   float gradP = (texelFetch(tP,ivec2(i,j),0).r - texelFetch(tP,ivec2(i,j-1),0).r)/(h*rho);
   float rhs = -advect*adv + visc + tension + body;
   o = vec4(wOld*texelFetch(tVbase,c,0).r + wNew*(v0 + dt*rhs) - dtProj*gradP, 0,0,0);
@@ -366,11 +373,11 @@ void main(){
 const betaKernel = (axis: Axis) => {
   const e = axis === 'x' ? 'ivec2(1,0)' : 'ivec2(0,1)', along = axis;
   return HEADER + `
-uniform sampler2D tF; uniform float rho1, rho2;
-float density(float F){ F = clamp(F,0.0,1.0); return F*rho1 + (1.0-F)*rho2; }
+uniform sampler2D tF, tT; uniform float rho1, rho2, b1, b2, Tref;
+` + DENSITY_T + `
 void main(){ ivec2 c = ivec2(gl_FragCoord.xy);
   if (c.${along}==0 || c.${along}==N.${along}) { o = vec4(0); return; }
-  o = vec4(2.0/(density(cellAt(tF,c-${e}))+density(cellAt(tF,c))),0,0,0); }`;
+  o = vec4(2.0/(density(cellAt(tF,c-${e}),cellAt(tT,c-${e}))+density(cellAt(tF,c),cellAt(tT,c))),0,0,0); }`;
 };
 SHADERS.betaX = betaKernel('x');
 SHADERS.betaY = betaKernel('y');

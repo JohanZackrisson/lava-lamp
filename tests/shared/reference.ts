@@ -9,4 +9,6 @@ export const WATER_OIL: Partial<SimParams> = {
   sigma: 0.050,
   initLevel: 0.5,              // interface through the middle of the tank
   wetting: 0,                  // liquid-sim's walls: the interface meets them at 90°
+  beta1: 0, beta2: 0,          // densities that do not change with temperature
+  lampPower: 0,                // and no heating
 };

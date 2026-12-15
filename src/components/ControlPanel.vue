@@ -2,7 +2,7 @@
 // All controls in the side panel. They edit `settings`; the controller applies the changes.
 import { computed, ref } from 'vue';
 import { PRESETS, applyPreset, hud, restart, runProfile, settings, toggleEngine, usingWebGLOnly, type PresetName } from '../controller';
-import type { ViewMode } from '../sim';
+import { DEFAULTS, crossoverTemperature, type ViewMode } from '../sim';
 import RangeControl from './RangeControl.vue';
 import SegmentedControl from './SegmentedControl.vue';
 
@@ -21,6 +21,8 @@ const resolutions = [
 const waxViscosity = computed({ get: () => settings.mu1 * 1000, set: v => { settings.mu1 = v / 1000; } });
 const liquidViscosity = computed({ get: () => settings.mu2 * 1000, set: v => { settings.mu2 = v / 1000; } });
 const densityGap = computed(() => settings.rho1 - settings.rho2);
+// temperature at which the wax becomes lighter than the liquid
+const crossover = computed(() => crossoverTemperature({ ...DEFAULTS, rho1: settings.rho1, rho2: settings.rho2 }));
 
 const copied = ref(false);
 function copyProfile() {
@@ -44,18 +46,19 @@ function copyProfile() {
 
     <fieldset>
       <legend>Wax</legend>
-      <RangeControl v-model="settings.rho1" label="Density" :min="1015" :max="1035" :step="0.5" :format="v => v.toFixed(1) + ' kg/m³'" />
+      <RangeControl v-model="settings.rho1" label="Density at 20 °C" :min="1015" :max="1035" :step="0.5" :format="v => v.toFixed(1) + ' kg/m³'" />
       <RangeControl v-model="waxViscosity" label="Viscosity" :min="5" :max="500" :step="5" :format="v => v.toFixed(0) + ' mPa·s'" />
       <RangeControl v-model="settings.initLevel" label="Amount (resets)" :min="0.05" :max="0.4" :step="0.01" :format="v => (v * 100).toFixed(0) + '% of height'" lazy />
       <p class="note">
-        Wax is <b>{{ Math.abs(densityGap).toFixed(1) }} kg/m³ {{ densityGap >= 0 ? 'heavier' : 'lighter' }}</b>
-        than the liquid. Until heat is simulated, this fixed gap stands in for the wax's temperature.
+        At 20 °C the wax is <b>{{ Math.abs(densityGap).toFixed(1) }} kg/m³ {{ densityGap >= 0 ? 'heavier' : 'lighter' }}</b>
+        than the liquid. It expands faster when warmed (0.068% per °C against 0.057%), so it becomes
+        the lighter one above <b>{{ crossover.toFixed(1) }} °C</b>.
       </p>
     </fieldset>
 
     <fieldset>
       <legend>Liquid (water with glycol)</legend>
-      <RangeControl v-model="settings.rho2" label="Density" :min="1000" :max="1050" :step="0.5" :format="v => v.toFixed(1) + ' kg/m³'" />
+      <RangeControl v-model="settings.rho2" label="Density at 20 °C" :min="1000" :max="1050" :step="0.5" :format="v => v.toFixed(1) + ' kg/m³'" />
       <RangeControl v-model="liquidViscosity" label="Viscosity" :min="0.5" :max="10" :step="0.1" :format="v => v.toFixed(1) + ' mPa·s'" />
       <RangeControl v-model="settings.sigma" label="Interfacial tension" :min="0" :max="0.05" :step="0.001" :format="v => v.toFixed(3) + ' N/m'" />
       <RangeControl v-model="settings.wetting" label="Liquid wets the glass" :min="0" :max="1" :step="0.05" :format="v => (v * 100).toFixed(0) + '%'" />
@@ -72,8 +75,7 @@ function copyProfile() {
       <RangeControl v-model="settings.hFan" label="Extra cooling at the top" :min="0" :max="30" :step="1" :format="v => v.toFixed(0) + ' W/m²K'" />
       <p class="note">
         Half of the bulb's power heats the liquid through the bottom. The glass and the cap lose
-        heat to the room; the bottom tenth of the glass sits in the base and loses none. For now
-        temperature does not change the densities, so heat does not yet move the wax.
+        heat to the room; the bottom tenth of the glass sits in the base and loses none.
       </p>
     </fieldset>
 
