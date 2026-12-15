@@ -17,7 +17,7 @@
 
 import {
   DEFAULTS, DIRECT_SOLVE_CELLS, gridLayout, multigridLevels, sorOmega, reductionChain,
-  stableTimeStep, advanceBy, bodyForcing, initialVolumeFraction, lampPeakFlux, initialTemperature, referenceDensity, thermalCapacities,
+  stableTimeStep, advanceBy, bodyForcing, initialVolumeFraction, lampPeakFlux, initialTemperature, referenceDensity, thermalProperties,
   type SimParams, type LevelSize,
 } from '../physics';
 import type { Field, FieldName, ProfileResult, RenderView, SimState, SimStats, Solver } from '../types';
@@ -145,10 +145,10 @@ export class WebGLSim implements Solver {
   }
   /** Uniforms of the heat kernels (the HEAT block in shaders.ts). */
   private get heatUniforms() {
-    const p = this.p, th = thermalCapacities(p);
+    const p = this.p, th = thermalProperties(p);
     return {
       Troom: p.Troom, q0: lampPeakFlux(p, this.nx, this.ny, this.h), lampS: p.lampWidth * p.L, baseY: p.baseCover * this.Hs,
-      hWall: p.hWall, hCap: p.hCap, hFan: p.hFan, k1: p.k1, k2: p.k2, rc1: th.rc1, rc2: th.rc2,
+      hWall: p.hWall, hCap: p.hCap, hFan: p.hFan, k1: th.k1, k2: th.k2, rc1: th.rc1, rc2: th.rc2,
       Tsolid: p.Tsolid, Tliquid: p.Tliquid, latV: th.latV,
     };
   }

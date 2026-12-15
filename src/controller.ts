@@ -37,9 +37,9 @@ export const PRESETS: Record<PresetName, { label: string; settings?: Partial<Pre
 };
 
 /** Controls a preset may set; choosing a preset puts the others back to their defaults. */
-type PresetSettings = Pick<SimParams, 'thermalSpeedup' | 'initLevel' | 'hWall' | 'hCap' | 'hFan' | 'lampPower'>;
+type PresetSettings = Pick<SimParams, 'thermalSpeedup' | 'realConduction' | 'initLevel' | 'hWall' | 'hCap' | 'hFan' | 'lampPower'>;
 const PRESET_DEFAULTS: PresetSettings = {
-  thermalSpeedup: DEFAULTS.thermalSpeedup, initLevel: DEFAULTS.initLevel, hWall: DEFAULTS.hWall, hCap: DEFAULTS.hCap,
+  thermalSpeedup: DEFAULTS.thermalSpeedup, realConduction: DEFAULTS.realConduction, initLevel: DEFAULTS.initLevel, hWall: DEFAULTS.hWall, hCap: DEFAULTS.hCap,
   hFan: DEFAULTS.hFan, lampPower: DEFAULTS.lampPower,
 };
 
@@ -60,6 +60,8 @@ export const settings = reactive({
   lampPower: DEFAULTS.lampPower, Troom: DEFAULTS.Troom, hWall: DEFAULTS.hWall, hCap: DEFAULTS.hCap, hFan: DEFAULTS.hFan,
   /** thermal time-lapse: heat moves this many times faster */
   thermalSpeedup: DEFAULTS.thermalSpeedup,
+  /** whether the time-lapse also slows conduction to its real rate, and the conductivities (W/m·K) */
+  realConduction: DEFAULTS.realConduction, k1: DEFAULTS.k1, k2: DEFAULTS.k2,
   L: DEFAULTS.L, H: DEFAULTS.H, nx: DEFAULTS.nx,
   /** wax pool depth as a fraction of the height, and a small ripple on it to seed instabilities (m) */
   initLevel: DEFAULTS.initLevel, initWaveAmp: 0,
@@ -101,7 +103,7 @@ function liveParams(): Partial<SimParams> {
     beta1: settings.beta1, beta2: settings.beta2,
     wetting: settings.wetting, cfl: settings.cfl, capf: settings.capf,
     lampPower: settings.lampPower, Troom: settings.Troom, hWall: settings.hWall, hCap: settings.hCap, hFan: settings.hFan,
-    thermalSpeedup: settings.thermalSpeedup,
+    thermalSpeedup: settings.thermalSpeedup, realConduction: settings.realConduction, k1: settings.k1, k2: settings.k2,
   };
 }
 /** All parameters; container size, resolution and the initial state need a reset. */
@@ -147,7 +149,7 @@ watch(() => [settings.crossover, settings.beta1, settings.beta2, settings.rho2],
   settings.rho1 = waxDensityForCrossover({ ...DEFAULTS, ...settings }, settings.crossover);
 }, { flush: 'sync' });
 watch(() => [settings.beta1, settings.beta2, settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.wetting, settings.cfl, settings.capf,
-  settings.lampPower, settings.Troom, settings.hWall, settings.hCap, settings.hFan, settings.thermalSpeedup], applyLive);
+  settings.lampPower, settings.Troom, settings.hWall, settings.hCap, settings.hFan, settings.thermalSpeedup, settings.realConduction, settings.k1, settings.k2], applyLive);
 watch(() => [settings.L, settings.H, settings.nx, settings.initLevel], (now, before) => {
   if (loadingSnapshot || now.every((v, i) => v === before[i])) return;
   restart();
@@ -168,7 +170,7 @@ function useSnapshot(text: string): void {
     rho2: p.rho2, mu1: p.mu1, mu2: p.mu2, sigma: p.sigma, wetting: p.wetting,
     beta1: p.beta1, beta2: p.beta2, crossover: crossoverTemperature(p),
     lampPower: p.lampPower, Troom: p.Troom, hWall: p.hWall, hCap: p.hCap, hFan: p.hFan, L: p.L, H: p.H, nx: p.nx, initLevel: p.initLevel,
-    thermalSpeedup: p.thermalSpeedup ?? 1,
+    thermalSpeedup: p.thermalSpeedup ?? 1, realConduction: p.realConduction ?? false, k1: p.k1, k2: p.k2,
     rho1: p.rho1,   // last: exactly the snapshot's, not re-solved from the crossover
   });
   sim!.loadState(s);

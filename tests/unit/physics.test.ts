@@ -233,6 +233,20 @@ describe('wax behaviour', () => {
     expect(enthalpy(p, 0, p.Troom)).toBe(0);
   });
 
+  it('slows conduction with the time-lapse only when realConduction is set', async () => {
+    const { thermalProperties } = await import('../../src/sim/physics');
+    const fast = { ...DEFAULTS, thermalSpeedup: 30 }, real = { ...fast, realConduction: true };
+    expect(thermalProperties(fast).k1).toBe(DEFAULTS.k1);
+    expect(thermalProperties(real).k1).toBeCloseTo(DEFAULTS.k1 / 30, 12);
+    expect(thermalProperties(real).k2).toBeCloseTo(DEFAULTS.k2 / 30, 12);
+    // real diffusivity: k/ρc as without the time-lapse
+    const a = (p: typeof DEFAULTS) => { const t = thermalProperties(p); return [t.k1 / t.rc1, t.k2 / t.rc2]; };
+    a(real).forEach((v, i) => expect(v).toBeCloseTo(a(DEFAULTS)[i], 15));
+    // and the thermal time-step limit is back to the real one
+    expect(timeStepLimits(real, 1e-3, 0.01).thermal).toBeCloseTo(timeStepLimits(DEFAULTS, 1e-3, 0.01).thermal, 9);
+    expect(timeStepLimits({ ...DEFAULTS, k2: 0.05 }, 1e-3, 0.01).thermal).toBeGreaterThan(timeStepLimits(DEFAULTS, 1e-3, 0.01).thermal);
+  });
+
   it('solves the wax density that puts the crossover at a chosen temperature', async () => {
     const { crossoverTemperature, waxDensityForCrossover, buoyancySensitivity } = await import('../../src/sim/physics');
     for (const [beta1, beta2, Tc] of [[6.8e-4, 5.7e-4, 50], [1.5e-3, 5.7e-4, 45], [4e-3, 2e-3, 35], [2e-4, 1e-3, 60]]) {

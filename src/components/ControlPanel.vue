@@ -120,6 +120,13 @@ function copyProfile() {
         Heat moves this many times faster; the flow does not. Real lamps take hours to warm up
         and minutes per blob; 30× brings a blob up and down in about a minute.
       </p>
+      <label class="check"><input v-model="settings.realConduction" type="checkbox"> Time-lapse keeps conduction real</label>
+      <p class="note">
+        On: heat spreads inside the wax and the liquid at its real rate, so blobs keep large
+        temperature differences inside, while the bulb and the glass still act faster.
+      </p>
+      <RangeControl v-model="settings.k1" label="Wax heat conduction" :min="0.005" :max="0.5" :step="0.01" log :format="v => v.toFixed(3) + ' W/m·K'" />
+      <RangeControl v-model="settings.k2" label="Liquid heat conduction" :min="0.02" :max="1" :step="0.01" log :format="v => v.toFixed(3) + ' W/m·K'" />
     </fieldset>
 
     <fieldset>

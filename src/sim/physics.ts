@@ -72,6 +72,12 @@ export interface SimParams {
    * moves this many times faster while the flow and the buoyancy stay the same. 1 is the real lamp.
    */
   thermalSpeedup: number;
+  /**
+   * With the time-lapse, also divide both conductivities by thermalSpeedup, so heat spreads inside
+   * each liquid at its real rate (and blobs keep real internal temperature differences) while the
+   * bulb's heating and the losses through the glass still act thermalSpeedup times faster.
+   */
+  realConduction: boolean;
   /** bulb power (W), the fraction of it that reaches the liquid, and how the heat spreads across
    *  the width (a bell of this standard deviation, as a fraction of L; large = even). The base
    *  surrounds the bottom of the bottle (baseCover), and the heat is absorbed through the whole
@@ -115,7 +121,7 @@ export const DEFAULTS: SimParams = {
   sigmaSlope: 0.01,            // 1% per K: 1e-4 N/m per K, typical of oil–water interfaces
   cp1: 2500, cp2: 3800,        // paraffin 2.1–2.9 J/g·K; water with 30% glycol (estimate)
   k1: 0.2, k2: 0.5,            // estimates
-  thermalSpeedup: 1,
+  thermalSpeedup: 1, realConduction: false,
   lampPower: 35, lampEff: 0.5, lampWidth: 10,     // 35 W bulb (Mathmos Astro), half of it into the liquid, evenly over the base
   hWall: 7.8,                  // 1/(1/8 W/m²K air + 3 mm glass / 1.1 W/m·K)
   hCap: 10, hFan: 0,           // the metal cap loses a little more than the glass
@@ -205,7 +211,7 @@ export function timeStepLimits(p: SimParams, h: number, umax: number): { capilla
   const viscous = 0.55 * h * h / (4 * nuMax);
   const advective = p.cfl * h / Math.max(umax, 1e-6);
   // explicit conduction: dt·α·4/h² ≤ 1 for the most diffusive liquid (with a 20% margin, as for viscosity)
-  const th = thermalCapacities(p), alphaMax = Math.max(p.k1 / th.rc1, p.k2 / th.rc2);
+  const th = thermalProperties(p), alphaMax = Math.max(th.k1 / th.rc1, th.k2 / th.rc2);
   const thermal = 0.8 * h * h / (4 * alphaMax);
   return { capillary, viscous, thermal, advective };
 }
@@ -300,18 +306,20 @@ export const sigmaAt = (p: SimParams, T: number): number => p.sigma * Math.max(1
  * included.
  */
 export function enthalpy(p: SimParams, F: number, T: number): number {
-  const f = Math.min(1, Math.max(0, F)), th = thermalCapacities(p);
+  const f = Math.min(1, Math.max(0, F)), th = thermalProperties(p);
   return f * (th.rc1 * (T - p.Troom) + th.latV * (moltenFraction(p, T) - moltenFraction(p, p.Troom)))
     + (1 - f) * th.rc2 * (T - p.Troom);
 }
 
 /**
- * Volumetric heat capacities of the wax and the liquid (J/m³·K) and the wax's latent heat per unit
- * volume (J/m³), divided by the thermal time-lapse factor. Everything thermal uses these.
+ * The thermal properties the solvers use: volumetric heat capacities of the wax and the liquid
+ * (J/m³·K) and the wax's latent heat per unit volume (J/m³), divided by the thermal time-lapse
+ * factor, and the conductivities (W/m·K), divided by it too when realConduction is set. Everything
+ * thermal goes through here.
  */
-export function thermalCapacities(p: SimParams): { rc1: number; rc2: number; latV: number } {
-  const s = 1 / Math.max(p.thermalSpeedup || 1, 1e-6);
-  return { rc1: p.rho1 * p.cp1 * s, rc2: p.rho2 * p.cp2 * s, latV: p.rho1 * p.latent * s };
+export function thermalProperties(p: SimParams): { rc1: number; rc2: number; latV: number; k1: number; k2: number } {
+  const s = 1 / Math.max(p.thermalSpeedup || 1, 1e-6), sk = p.realConduction ? s : 1;
+  return { rc1: p.rho1 * p.cp1 * s, rc2: p.rho2 * p.cp2 * s, latV: p.rho1 * p.latent * s, k1: p.k1 * sk, k2: p.k2 * sk };
 }
 
 /** Reference density subtracted from the gravity term (the hydrostatic part goes into the pressure). */
@@ -340,7 +348,7 @@ export function warmEquilibrium(p: SimParams, Hs: number): number {
 
 /** Volumetric heat capacity ρ·c_p of a cell with wax fraction F (J/m³·K). */
 export const heatCapacity = (p: SimParams, F: number): number => {
-  const f = Math.min(1, Math.max(0, F)), th = thermalCapacities(p);
+  const f = Math.min(1, Math.max(0, F)), th = thermalProperties(p);
   return f * th.rc1 + (1 - f) * th.rc2;
 };
 

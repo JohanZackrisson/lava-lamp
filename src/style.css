@@ -41,6 +41,8 @@ legend{font-family:"Space Grotesk",sans-serif;font-weight:700;margin-bottom:6px;
 label{display:grid;grid-template-columns:1fr auto;gap:2px 8px;font-size:14px;color:var(--mute)}
 label output{color:var(--ink);font-variant-numeric:tabular-nums}
 input[type=range]{grid-column:1/-1;width:100%;accent-color:var(--oil);height:26px}
+label.check{display:flex;align-items:center;gap:8px;color:var(--ink)}
+label.check input{accent-color:var(--oil);width:16px;height:16px;margin:0}
 select,button{font:inherit;font-size:15px;color:var(--ink);background:#2a1c23;border:1px solid var(--line);border-radius:8px;min-height:40px;padding:6px 10px}
 button{cursor:pointer}
 button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--oil);outline-offset:2px}

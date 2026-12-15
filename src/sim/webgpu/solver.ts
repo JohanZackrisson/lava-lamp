@@ -7,7 +7,7 @@
 
 import {
   DEFAULTS, SMALL_SOLVE_CELLS, gridLayout, multigridLevels, sorOmega, reductionChain,
-  stableTimeStep, advanceBy, bodyForcing, initialVolumeFraction, lampPeakFlux, initialTemperature, referenceDensity, thermalCapacities,
+  stableTimeStep, advanceBy, bodyForcing, initialVolumeFraction, lampPeakFlux, initialTemperature, referenceDensity, thermalProperties,
   type SimParams, type LevelSize,
 } from '../physics';
 import type { Field, FieldName, PhaseTiming, ProfileResult, RenderView, SimState, SimStats, Solver } from '../types';
@@ -285,7 +285,7 @@ export class WebGPUSim implements Solver {
 
   /** Material constants and the body force at both RK stages; layout of struct Params. */
   private writeParams(dt: number): void {
-    const p = this.p, a = new Float32Array(60), rho0 = referenceDensity(p), th = thermalCapacities(p);
+    const p = this.p, a = new Float32Array(60), rho0 = referenceDensity(p), th = thermalProperties(p);
     a.set([dt, p.rho1, p.rho2, p.mu1, p.mu2, p.sigma, rho0, p.noAdvection ? 0 : 1]);
     const stages = [[0, 1, dt], [0.5, 0.5, 0.5 * dt]];
     stages.forEach(([wOld, wNew, dtProj], k) => {
@@ -295,7 +295,7 @@ export class WebGPUSim implements Solver {
     a.set([p.wetting, 0, 0, 0], 24);
     a.set([p.Troom, lampPeakFlux(p, this.nx, this.ny, this.h), p.lampWidth * p.L, p.baseCover * this.Hs], 28);
     a.set([p.hWall, p.hCap, p.hFan, 0], 32);
-    a.set([p.k1, p.k2, th.rc1, th.rc2], 36);
+    a.set([th.k1, th.k2, th.rc1, th.rc2], 36);
     a.set([p.beta1, p.beta2, p.Tref, 0], 40);
     a.set([p.rho1 - rho0, p.rho2 - rho0, 0, 0], 44);
     a.set([p.Tsolid, p.Tliquid, th.latV, p.mushC], 48);
