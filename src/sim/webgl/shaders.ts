@@ -145,14 +145,36 @@ void main(){
 
 // Heat sources and losses at the edges of the grid (W/m² through each boundary face):
 //   bottom: the bulb, q0·exp(-(x - L/2)²/2s²) into the liquid;
-//   sides:  hWall (plus hFan in the top third) times (T - Troom), none below baseY (inside the base);
+//   sides:  below baseY (inside the base) the bulb's q0 in; above, a loss hWall (plus hFan in the
+//           top third) times (T - Troom);
 //   top:    the cap, hCap + hFan.
 // The wall sits half a cell from the cell centre, so the loss uses the conduction across that
 // half cell in series with the outside coefficient: q = hc(T - Troom)/(1 + hc·h/2k).
 const HEAT = `
 uniform float Troom, q0, lampS, baseY, hWall, hCap, hFan, k1, k2, rc1, rc2;
+uniform float Tsolid, Tliquid, latV;   // melt range of the wax, and its latent heat per unit volume (J/m³)
 float cellK(float F){ F = clamp(F,0.0,1.0); return F*k1 + (1.0-F)*k2; }
-float cellRC(float F){ F = clamp(F,0.0,1.0); return F*rc1 + (1.0-F)*rc2; }
+float molten(float T){ return clamp((T - Tsolid)/(Tliquid - Tsolid), 0.0, 1.0); }
+// heat held above Troom per unit volume, latent heat included
+float enthalpy(float F, float T){ F = clamp(F,0.0,1.0);
+  return F*(rc1*(T - Troom) + latV*(molten(T) - molten(Troom))) + (1.0-F)*rc2*(T - Troom); }
+// Temperature after adding heat dH (J/m³) to a cell at T. Heat capacity is piecewise constant
+// (raised by the latent heat across the melt range), so the step is taken segment by segment:
+// exactly dH goes in, even when T crosses Tsolid or Tliquid.
+float addHeat(float F, float T, float dH){
+  F = clamp(F,0.0,1.0);
+  float lat = latV/(Tliquid - Tsolid);
+  for (int k=0; k<3; k++){
+    bool up = dH > 0.0;
+    bool melting = up ? (T >= Tsolid && T < Tliquid) : (T > Tsolid && T <= Tliquid);
+    float c = F*(rc1 + (melting ? lat : 0.0)) + (1.0-F)*rc2;
+    float Tn = T + dH/c;
+    float b = up ? (T < Tsolid ? Tsolid : (T < Tliquid ? Tliquid : 1e30)) : (T > Tliquid ? Tliquid : (T > Tsolid ? Tsolid : -1e30));
+    if (up ? Tn <= b : Tn >= b) return Tn;
+    dH -= c*(b - T); T = b;
+  }
+  return T;
+}
 float robin(float hc, float T, float k){ return hc*(T - Troom)/(1.0 + 0.5*hc*h/k); }
 float heatLoss(ivec2 c, float T, float k){
   float y = (float(c.y)+0.5)*h, Hs = float(N.y)*h;
@@ -163,10 +185,12 @@ float heatLoss(ivec2 c, float T, float k){
   if (c.y == N.y-1) s += robin(hCap+hFan,T,k);
   return s;
 }
+// bulb heat into this cell through its boundary faces (W/m² × number of faces' share)
 float lampFlux(ivec2 c){
-  if (c.y != 0) return 0.0;
-  float x = (float(c.x)+0.5)*h - 0.5*float(N.x)*h;
-  return q0*exp(-x*x/(2.0*lampS*lampS));
+  float q = 0.0;
+  if (c.y == 0) { float x = (float(c.x)+0.5)*h - 0.5*float(N.x)*h; q += q0*exp(-x*x/(2.0*lampS*lampS)); }
+  if ((float(c.y)+0.5)*h < baseY) { if (c.x == 0) q += q0; if (c.x == N.x-1) q += q0; }
+  return q;
 }
 `;
 
@@ -175,7 +199,8 @@ export const SHADERS: Record<string, string> = {
   heatAdvectY: heatAdvectKernel('y'),
 
   // Explicit conduction with the heat sources and losses:
-  //   ρc·(T_new - T)/dt = Σ_faces k_f (T_nb - T)/h² + (lamp - loss)/h
+  //   (H(T_new) - H(T))/dt = Σ_faces k_f (T_nb - T)/h² + (lamp - loss)/h
+  // with H the enthalpy (latent heat of melting included)
   // k_f is the harmonic mean of the two cells' conductivities (series resistances), so heat
   // crosses the wax–liquid boundary at the right rate.
   heatDiffuse: HEADER + HEAT + `
@@ -193,7 +218,7 @@ void main(){
     s += 2.0*k*kn/(k+kn)*(cellAt(tT,n) - T)/(h*h);
   }
   s += (lampFlux(c) - heatLoss(c,T,k))/h;
-  o = vec4(T + dt*s/cellRC(F),0,0,0);
+  o = vec4(addHeat(F, T, dt*s),0,0,0);
 }`,
 
   // Per cell: (heat stored above room temperature (J/m), heat lost through its walls (W/m), T, -T),
@@ -203,7 +228,7 @@ uniform sampler2D tT, tF;
 void main(){
   ivec2 c = ivec2(gl_FragCoord.xy);
   float T = texelFetch(tT,c,0).r, F = texelFetch(tF,c,0).r;
-  o = vec4(cellRC(F)*(T - Troom)*h*h, heatLoss(c,T,cellK(F))*h, T, -T);
+  o = vec4(enthalpy(F,T)*h*h, heatLoss(c,T,cellK(F))*h, T, -T);
 }`,
 
   fluxX: fluxKernel('x'),
@@ -284,24 +309,36 @@ void main(){
 const DENSITY_T = `
 float density(float F, float T){ F = clamp(F,0.0,1.0); float dT = T - Tref; return F*rho1*(1.0-b1*dT) + (1.0-F)*rho2*(1.0-b2*dT); }`;
 
+// Wax behaviour: melting, and viscosities and tension that change with temperature (physics.ts).
+// The drag holds solid and mushy wax in place (enthalpy–porosity): it is per unit volume, applied
+// in proportion to the wax in the cell.
+const WAX = `
+uniform float Tsolid, Tliquid, mushC, mushEps, Tmu, ms1, ms2, sigSlope;
+float molten(float T){ return clamp((T - Tsolid)/(Tliquid - Tsolid), 0.0, 1.0); }
+float drag(float F, float T){ float fl = molten(T); return clamp(F,0.0,1.0)*mushC*(1.0-fl)*(1.0-fl)/(fl*fl*fl + mushEps); }
+float viscosity(float F, float T){ F = clamp(F,0.0,1.0);
+  return F*mu1*exp(-ms1*(max(T,Tliquid) - Tmu)) + (1.0-F)*mu2*exp(-ms2*(T - Tmu)); }
+float sigmaAt(float T){ return sigma*max(1.0 - sigSlope*(T - Tmu), 0.1); }`;
+
 // ---------- momentum ----------
-// One RK stage for a face velocity:  out = wOld·base + wNew·(u + dt·RHS(u)) - dtProj·∇P/ρ
-// where RHS = -advection + viscous stress + surface tension + body forces.
+// One RK stage for a face velocity:  out = (wOld·base + wNew·(u + dt·RHS(u)))·ρ/(ρ + D) - dtProj·∇P/(ρ + D)
+// where RHS = -advection + viscous stress + surface tension + body forces, and D = dt × the drag on
+// solid wax (implicit, so any drag is stable; zero in liquid and molten wax).
 // Stage 1: wOld = 0, wNew = 1.  Stage 2: wOld = wNew = 1/2.
 const MOMENTUM_COMMON = HEADER + `
 uniform sampler2D tU, tV, tUbase, tVbase, tF, tK, tP, tT;
 uniform float wOld, wNew, dt, dtProj, advect;
 uniform float rho1, rho2, mu1, mu2, sigma;
 uniform float b1, b2, Tref, d1, d2;   // expansion coefficients, their reference temperature, rho1 - rho0, rho2 - rho0
+` + WAX + `
 uniform vec2 gEff;            // gravity, in container coordinates
 uniform float omega, alpha;   // rotation rate and acceleration (0: the container stands still)
 uniform vec2 pivot;
 ` + DENSITY_T + `
 // density minus the reference density rho0, computed without subtracting two large numbers
 float densityDev(float F, float T){ F = clamp(F,0.0,1.0); float dT = T - Tref; return F*(d1 - rho1*b1*dT) + (1.0-F)*(d2 - rho2*b2*dT); }
-float viscosity(float F){ F = clamp(F,0.0,1.0); return F*mu1 + (1.0-F)*mu2; }
 float Fcell(int i,int j){ return cellAt(tF, ivec2(i,j)); }
-float muCell(int i,int j){ return viscosity(Fcell(i,j)); }
+float muCell(int i,int j){ return viscosity(Fcell(i,j), cellAt(tT,ivec2(i,j))); }
 // harmonic mean of the four cells around corner (i,j)
 float muCorner(int i,int j){ return 4.0/(1.0/muCell(i-1,j-1)+1.0/muCell(i,j-1)+1.0/muCell(i-1,j)+1.0/muCell(i,j)); }
 // velocities with ghost values mirrored across no-slip walls
@@ -337,13 +374,14 @@ void main(){
   float txr = 2.0*muCell(i,j)*(Ug(i+1,j)-u0)/h, txl = 2.0*muCell(i-1,j)*(u0-Ug(i-1,j))/h;
   float visc = ((txr-txl) + (tauxy(i,j+1)-tauxy(i,j)))/(h*rho);
   float kf = faceCurvature(texelFetch(tK,ivec2(i-1,j),0), texelFetch(tK,ivec2(i,j),0));
-  float tension = sigma*kf*(Fr-Fl)/(h*rho);
+  float tension = sigmaAt(0.5*(Tl+Tr))*kf*(Fr-Fl)/(h*rho);
+  float D = dt*0.5*(drag(Fl,Tl)+drag(Fr,Tr));   // implicit drag on solid wax: u/(1 + dt·D/ρ)
   vec2 r = vec2(float(i)*h, (float(j)+0.5)*h) - pivot;
   // reduced gravity + Euler + centrifugal + Coriolis
   float body = 0.5*(densityDev(Fl,Tl)+densityDev(Fr,Tr))/rho*gEff.x + alpha*r.y + omega*omega*r.x + 2.0*omega*vbar;
-  float gradP = (texelFetch(tP,ivec2(i,j),0).r - texelFetch(tP,ivec2(i-1,j),0).r)/(h*rho);
+  float gradP = (texelFetch(tP,ivec2(i,j),0).r - texelFetch(tP,ivec2(i-1,j),0).r)/(h*(rho + D));
   float rhs = -advect*adv + visc + tension + body;
-  o = vec4(wOld*texelFetch(tUbase,c,0).r + wNew*(u0 + dt*rhs) - dtProj*gradP, 0,0,0);
+  o = vec4((wOld*texelFetch(tUbase,c,0).r + wNew*(u0 + dt*rhs))*rho/(rho + D) - dtProj*gradP, 0,0,0);
 }`;
 
 SHADERS.momentumV = MOMENTUM_COMMON + `
@@ -358,12 +396,13 @@ void main(){
   float tyt = 2.0*muCell(i,j)*(Vg(i,j+1)-v0)/h, tyb = 2.0*muCell(i,j-1)*(v0-Vg(i,j-1))/h;
   float visc = ((tyt-tyb) + (tauxy(i+1,j)-tauxy(i,j)))/(h*rho);
   float kf = faceCurvature(texelFetch(tK,ivec2(i,j-1),0), texelFetch(tK,ivec2(i,j),0));
-  float tension = sigma*kf*(Ft-Fb)/(h*rho);
+  float tension = sigmaAt(0.5*(Tb+Tt))*kf*(Ft-Fb)/(h*rho);
+  float D = dt*0.5*(drag(Fb,Tb)+drag(Ft,Tt));
   vec2 r = vec2((float(i)+0.5)*h, float(j)*h) - pivot;
   float body = 0.5*(densityDev(Fb,Tb)+densityDev(Ft,Tt))/rho*gEff.y - alpha*r.x + omega*omega*r.y - 2.0*omega*ubar;
-  float gradP = (texelFetch(tP,ivec2(i,j),0).r - texelFetch(tP,ivec2(i,j-1),0).r)/(h*rho);
+  float gradP = (texelFetch(tP,ivec2(i,j),0).r - texelFetch(tP,ivec2(i,j-1),0).r)/(h*(rho + D));
   float rhs = -advect*adv + visc + tension + body;
-  o = vec4(wOld*texelFetch(tVbase,c,0).r + wNew*(v0 + dt*rhs) - dtProj*gradP, 0,0,0);
+  o = vec4((wOld*texelFetch(tVbase,c,0).r + wNew*(v0 + dt*rhs))*rho/(rho + D) - dtProj*gradP, 0,0,0);
 }`;
 
 // ---------- pressure projection and multigrid ----------
@@ -373,11 +412,13 @@ void main(){
 const betaKernel = (axis: Axis) => {
   const e = axis === 'x' ? 'ivec2(1,0)' : 'ivec2(0,1)', along = axis;
   return HEADER + `
-uniform sampler2D tF, tT; uniform float rho1, rho2, b1, b2, Tref;
-` + DENSITY_T + `
+uniform sampler2D tF, tT; uniform float rho1, rho2, b1, b2, Tref, mu1, mu2, sigma, dt;
+` + DENSITY_T + WAX + `
+// 1/(ρ + dt·D): the drag on solid wax makes it respond to pressure like a much heavier liquid
+float coef(ivec2 c){ float F = cellAt(tF,c), T = cellAt(tT,c); return density(F,T) + dt*drag(F,T); }
 void main(){ ivec2 c = ivec2(gl_FragCoord.xy);
   if (c.${along}==0 || c.${along}==N.${along}) { o = vec4(0); return; }
-  o = vec4(2.0/(density(cellAt(tF,c-${e}),cellAt(tT,c-${e}))+density(cellAt(tF,c),cellAt(tT,c))),0,0,0); }`;
+  o = vec4(2.0/(coef(c-${e}) + coef(c)),0,0,0); }`;
 };
 SHADERS.betaX = betaKernel('x');
 SHADERS.betaY = betaKernel('y');

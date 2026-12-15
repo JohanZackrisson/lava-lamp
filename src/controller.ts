@@ -3,26 +3,26 @@
 // The Vue components only read `settings` / `hud` and call the methods.
 
 import { nextTick, reactive, watch } from 'vue';
-import { DEFAULTS, WebGLSim, WebGPUSim, heatInput, timeStepLimits, type Solver, type SimParams, type ViewMode } from './sim';
+import { DEFAULTS, WebGLSim, WebGPUSim, captureState, gridLayout, heatInput, parseState, serializeState, timeStepLimits, warmEquilibrium, type Solver, type SimParams, type ViewMode } from './sim';
 
 export type PresetName = 'warm' | 'cold';
 
 /**
- * Starting states (temperatures in °C):
- *   warm: a lamp that has been on for a while: everything at 45 °C, just below the 50 °C at which
- *         the wax becomes lighter than the liquid. The bulb soon lifts the bottom of the pool past it.
- *   cold: a lamp just switched on in a 22 °C room. Warming up takes an hour or more of simulated time.
+ * Starting states:
+ *   warm: a lamp that has been on for hours: the liquid at the temperature where the bulb's heat
+ *         balances the losses to the room (warmEquilibrium), the wax pool just melted. The bulb
+ *         soon lifts the bottom of the pool past the point where it is lighter than the liquid.
+ *   cold: a lamp just switched on: everything at room temperature, the wax solid. Warming up
+ *         takes an hour or more of simulated time; save a snapshot once it is warm.
  */
-export const PRESETS: Record<PresetName, { label: string; Tstart: number }> = {
-  warm: { label: 'Warm lamp (45 °C)', Tstart: 45 },
-  cold: { label: 'Cold lamp, just switched on', Tstart: DEFAULTS.Troom },
+export const PRESETS: Record<PresetName, { label: string }> = {
+  warm: { label: 'Warmed-up lamp' },
+  cold: { label: 'Cold lamp, just switched on' },
 };
 
 /** What the controls show. */
 export const settings = reactive({
   preset: 'warm' as PresetName,
-  /** temperature everything starts at (°C) */
-  Tstart: PRESETS.warm.Tstart,
   rho1: DEFAULTS.rho1, mu1: DEFAULTS.mu1, rho2: DEFAULTS.rho2, mu2: DEFAULTS.mu2, sigma: DEFAULTS.sigma,
   wetting: DEFAULTS.wetting,
   /** heat: bulb power (W), room temperature (°C), extra cooling at the top (W/m²·K) */
@@ -51,6 +51,8 @@ export const hud = reactive({
   canvasKey: 0,
   profile: '',
   profiling: false,
+  /** what the last snapshot action did */
+  snapshot: '',
 });
 
 let sim: Solver | null = null;      // deliberately not reactive: it holds GPU objects
@@ -73,9 +75,17 @@ function allParams(): Partial<SimParams> {
   const coarse = Number(new URLSearchParams(location.search).get('coarse'));
   return {
     ...liveParams(), ...(coarse > 0 ? { coarseCells: coarse } : {}), L: settings.L, H: settings.H, nx: settings.nx,
-    Tinit: settings.Tstart,
+    ...startTemperatures(),
     init: 'flat', initLevel: settings.initLevel, initTilt: 0, initWaveAmp: settings.initWaveAmp, initWaveMode: 2,   // -cos(2πx/L): one crest, in the middle
   };
+}
+
+/** Starting temperatures of the liquid and the wax for the chosen preset (°C). */
+function startTemperatures(): Partial<SimParams> {
+  if (settings.preset === 'cold') return { Tinit: settings.Troom, TinitWax: undefined };
+  const p = { ...DEFAULTS, ...liveParams(), L: settings.L, H: settings.H, nx: settings.nx };
+  const Teq = warmEquilibrium(p, gridLayout(p).Hs);
+  return { Tinit: Teq, TinitWax: Math.min(p.Tliquid + 0.5, Teq) };   // the pool just molten
 }
 
 function applyLive(): void { if (sim) Object.assign(sim.p, liveParams()); }
@@ -88,18 +98,67 @@ export function restart(): void {
 }
 
 export function applyPreset(name: PresetName): void {
-  const p = PRESETS[name];
   settings.preset = name;
-  settings.Tstart = p.Tstart;
   restart();
 }
 
 watch(() => [settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.wetting, settings.cfl, settings.capf,
   settings.lampPower, settings.Troom, settings.hFan], applyLive);
 watch(() => [settings.L, settings.H, settings.nx, settings.initLevel], (now, before) => {
-  if (now.every((v, i) => v === before[i])) return;
+  if (loadingSnapshot || now.every((v, i) => v === before[i])) return;
   restart();
 });
+
+// ---------- snapshots ----------
+// A run can be saved to a file or remembered in the browser, and carried on later.
+
+let loadingSnapshot = false;
+const STORAGE_KEY = 'lava-lamp-snapshot';
+
+async function snapshotText(): Promise<string> { return serializeState(await captureState(sim!)); }
+
+function useSnapshot(text: string): void {
+  const s = parseState(text), p = s.params;
+  loadingSnapshot = true;   // the settings below follow the snapshot without restarting
+  Object.assign(settings, {
+    rho1: p.rho1, mu1: p.mu1, rho2: p.rho2, mu2: p.mu2, sigma: p.sigma, wetting: p.wetting,
+    lampPower: p.lampPower, Troom: p.Troom, hFan: p.hFan, L: p.L, H: p.H, nx: p.nx, initLevel: p.initLevel,
+  });
+  sim!.loadState(s);
+  hud.grid = sim!.nx + ' × ' + sim!.ny;
+  nextTick(() => { loadingSnapshot = false; });
+}
+
+/** Download the current state as a file. */
+export async function saveSnapshotFile(): Promise<void> {
+  if (!sim) return;
+  const blob = new Blob([await snapshotText()], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `lava-lamp-${Math.round(sim.time)}s.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+export async function loadSnapshotFile(file: File): Promise<void> {
+  if (!sim) return;
+  try { useSnapshot(await file.text()); hud.snapshot = 'Loaded ' + file.name; }
+  catch (e) { hud.snapshot = 'Could not load: ' + (e as Error).message; }
+}
+
+/** Remember the current state in this browser (one slot). */
+export async function rememberSnapshot(): Promise<void> {
+  if (!sim) return;
+  try { localStorage.setItem(STORAGE_KEY, await snapshotText()); hud.snapshot = `Remembered the lamp at ${sim.time.toFixed(0)} s`; }
+  catch (e) { hud.snapshot = 'Could not remember it (' + (e as Error).message + '); save a file instead'; }
+}
+
+export function restoreSnapshot(): void {
+  const text = localStorage.getItem(STORAGE_KEY);
+  if (!sim || !text) { hud.snapshot = 'Nothing remembered yet'; return; }
+  try { useSnapshot(text); hud.snapshot = `Back to the lamp at ${sim.time.toFixed(0)} s`; }
+  catch (e) { hud.snapshot = 'Could not restore: ' + (e as Error).message; }
+}
 
 // ---------- main loop ----------
 // Each frame advances the simulation by the elapsed real time × playback speed, but never by more

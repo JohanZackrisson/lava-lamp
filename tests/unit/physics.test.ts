@@ -187,11 +187,12 @@ describe('lava lamp defaults', () => {
 });
 
 describe('heat', () => {
-  it('puts exactly the bulb power times its efficiency, per metre of depth, through the bottom', async () => {
+  it('puts exactly the bulb power times its efficiency, per metre of depth, through the bottom and the walls inside the base', async () => {
     const { lampPeakFlux, heatInput } = await import('../../src/sim/physics');
-    const p = { ...DEFAULTS }, g = gridLayout(p), q0 = lampPeakFlux(p, g.nx, g.h), s = p.lampWidth * p.L;
+    const p = { ...DEFAULTS, lampWidth: 0.15 }, g = gridLayout(p), q0 = lampPeakFlux(p, g.nx, g.ny, g.h), s = p.lampWidth * p.L;
     let total = 0;
     for (let i = 0; i < g.nx; i++) total += q0 * Math.exp(-(((i + 0.5) * g.h - p.L / 2) ** 2) / (2 * s * s)) * g.h;
+    for (let j = 0; j < g.ny; j++) if ((j + 0.5) * g.h < p.baseCover * g.Hs) total += 2 * q0 * g.h;   // walls inside the base
     expect(total).toBeCloseTo(heatInput(p), 9);
     expect(heatInput(p)).toBeCloseTo(35 * 0.5 / 0.1, 9);
   });
@@ -202,5 +203,51 @@ describe('heat', () => {
     const alpha = Math.max(p.k1 / (p.rho1 * p.cp1), p.k2 / (p.rho2 * p.cp2));
     expect(l.thermal).toBeCloseTo(0.8 * h * h / (4 * alpha), 9);
     expect(stableTimeStep(p, h, 0)).toBeLessThanOrEqual(l.thermal);
+  });
+});
+
+describe('wax behaviour', () => {
+  it('melts linearly across the melt range, and stores the latent heat there', async () => {
+    const { moltenFraction, enthalpy } = await import('../../src/sim/physics');
+    const p = { ...DEFAULTS };
+    expect(moltenFraction(p, p.Tsolid - 1)).toBe(0);
+    expect(moltenFraction(p, (p.Tsolid + p.Tliquid) / 2)).toBeCloseTo(0.5, 12);
+    expect(moltenFraction(p, p.Tliquid + 1)).toBe(1);
+    // from just below to just above the melt range: sensible heat plus all the latent heat
+    const dH = enthalpy(p, 1, p.Tliquid + 1) - enthalpy(p, 1, p.Tsolid - 1);
+    expect(dH).toBeCloseTo(p.rho1 * (p.cp1 * (p.Tliquid - p.Tsolid + 2) + p.latent), 3);
+    expect(enthalpy(p, 0, p.Troom)).toBe(0);
+  });
+
+  it('thins both liquids and lowers the tension as they warm', async () => {
+    const { viscosityAt, sigmaAt } = await import('../../src/sim/physics');
+    const p = { ...DEFAULTS };
+    expect(viscosityAt(p, 1, p.Tmu)).toBeCloseTo(p.mu1, 12);
+    expect(viscosityAt(p, 1, 70)).toBeLessThan(p.mu1);
+    expect(viscosityAt(p, 1, 20)).toBe(viscosityAt(p, 1, p.Tliquid));   // below the melt range the drag takes over
+    expect(viscosityAt(p, 2, 20) / viscosityAt(p, 2, 50)).toBeGreaterThan(1.8);
+    expect(sigmaAt(p, 60)).toBeLessThan(sigmaAt(p, 40));
+  });
+});
+
+describe('snapshots and a warm start', () => {
+  it('serialises a state and reads it back exactly', async () => {
+    const { serializeState, parseState } = await import('../../src/sim/state');
+    const p = { ...DEFAULTS, nx: 16, H: 0.05, L: 0.02 }, g = gridLayout(p);
+    const rnd = (n: number) => Float32Array.from({ length: n }, (_, i) => Math.sin(i * 1.3) * 1e-3 + i);
+    const s = { params: p, time: 12.5, steps: 300, fields: {
+      F: rnd(g.nx * g.ny), T: rnd(g.nx * g.ny), U: rnd((g.nx + 1) * g.ny), V: rnd(g.nx * (g.ny + 1)), P: rnd(g.nx * g.ny) } };
+    const back = parseState(serializeState(s));
+    expect(back.time).toBe(12.5); expect(back.params.nx).toBe(16);
+    for (const k of ['F', 'T', 'U', 'V', 'P'] as const) expect(Array.from(back.fields[k])).toEqual(Array.from(s.fields[k]));
+    expect(() => parseState('{"format":"other"}')).toThrow();
+  });
+
+  it('estimates the warm lamp where the bulb balances the losses', async () => {
+    const { warmEquilibrium, heatInput } = await import('../../src/sim/physics');
+    const p = { ...DEFAULTS }, Hs = 0.3, T = warmEquilibrium(p, Hs);
+    const loss = (2 * 0.9 * Hs * p.hWall + p.L * p.hCap) * (T - p.Troom);
+    expect(loss).toBeCloseTo(heatInput(p), 6);
+    expect(T).toBeGreaterThan(45); expect(T).toBeLessThan(65);   // where real lamps run
   });
 });

@@ -19,7 +19,8 @@ const blob: Partial<SimParams> = { ...closed, nx: 64, init: 'drop', dropR: 0.01,
 
 describe.each(engines)('$name', ({ make, available }) => {
   it.skipIf(!available)('lets a blob of wax warmer than the crossover rise, and a cooler one sink', async () => {
-    const warm = await make({ ...blob, TinitWax: 60 }), cool = await make({ ...blob, TinitWax: 40 });
+    // liquid at 55 °C; both blobs molten (above 48 °C), one hotter and one cooler than the liquid
+    const warm = await make({ ...blob, Tinit: 55, TinitWax: 65 }), cool = await make({ ...blob, Tinit: 55, TinitWax: 48.5 });
     const y0 = await waxHeight(warm);
     warm.advance(3, 3000); cool.advance(3, 3000);
     expect(await waxHeight(warm) - y0).toBeGreaterThan(0.005);
@@ -55,7 +56,7 @@ function rayleighBenard(ratio: number): Partial<SimParams> {
   const nu = mu / rho, k = rho * cp * nu, kappa = k / (rho * cp);          // Pr = ν/κ = 1
   const dT = ratio * RA_C * nu * kappa / (DEFAULTS.g * DEFAULTS.beta2 * H ** 3), q = dT * k / H, hCap = 1e5;
   return {
-    ...DEFAULTS, L, H, nx: 64, initLevel: 0, sigma: 0, mu1: mu, k2: k,
+    ...DEFAULTS, L, H, nx: 64, initLevel: 0, sigma: 0, mu1: mu, k2: k, muSlope2: 0,   // ν fixed, as Ra assumes
     lampPower: q * L * L, lampEff: 1, lampWidth: 100,                     // uniform flux q (W/m²) at the bottom
     hWall: 0, hCap, hFan: 0, baseCover: 0, Troom: 22,
     Tinit: 22 + q / hCap + q * H / k, TinitSlope: -q / k,                 // conduction profile

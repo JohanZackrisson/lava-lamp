@@ -10,7 +10,7 @@ import {
   stableTimeStep, advanceBy, bodyForcing, initialVolumeFraction, lampPeakFlux, initialTemperature, referenceDensity,
   type SimParams, type LevelSize,
 } from '../physics';
-import type { Field, FieldName, PhaseTiming, ProfileResult, RenderView, SimStats, Solver } from '../types';
+import type { Field, FieldName, PhaseTiming, ProfileResult, RenderView, SimState, SimStats, Solver } from '../types';
 import { KERNELS, RENDER_WGSL, STRUCTS, WORKGROUP, declareBindings } from './kernels';
 
 interface Level extends LevelSize {
@@ -177,7 +177,7 @@ export class WebGPUSim implements Solver {
     this.readBusy = [false, false]; this.nextRead = 0;
 
     this.gridUniform = this.uniform([nx, ny, f(h), f(0), f(p.L / 2), f(this.Hs / 2), f(0), f(0)]);
-    this.paramsUniform = this.buffer(48, UNIFORM());
+    this.paramsUniform = this.buffer(60, UNIFORM());
     const variant = (color: number, zeroGuess: number, stage: number) => this.uniform([color, zeroGuess, stage, 0]);
     this.variants = {
       redZero: variant(0, 1, 0), red: variant(0, 0, 0), black: variant(1, 0, 0),
@@ -194,6 +194,17 @@ export class WebGPUSim implements Solver {
     this.time = 0; this.steps = 0; this.dtLast = 0;
     this.umax = 0; this.prevUmax = 0; this.volume0 = undefined;
     this.stats = { vol1: this.V0, vol0: this.V0, ke: 0, umax: 0, over: 0, heat: 0, heatLoss: 0, Tmax: p.Tinit, Tmin: p.Tinit };
+  }
+
+  loadState(s: SimState): void {
+    this.reset(s.params);
+    const f = s.fields, q = this.dev.queue;
+    q.writeBuffer(this.F[0], 0, f.F); q.writeBuffer(this.T[0], 0, f.T);
+    q.writeBuffer(this.U[0], 0, f.U); q.writeBuffer(this.V[0], 0, f.V); q.writeBuffer(this.P, 0, f.P);
+    this.V0 = f.F.reduce((a, b) => a + b, 0);
+    this.time = s.time; this.steps = s.steps;
+    this.stats = { ...this.stats, vol1: this.V0, vol0: this.V0 };
+    this.computeStatsAsync();
   }
 
   private bind(kernel: string, resources: Record<string, GPUBuffer>): Bound {
@@ -274,7 +285,7 @@ export class WebGPUSim implements Solver {
 
   /** Material constants and the body force at both RK stages; layout of struct Params. */
   private writeParams(dt: number): void {
-    const p = this.p, a = new Float32Array(48), rho0 = referenceDensity(p);
+    const p = this.p, a = new Float32Array(60), rho0 = referenceDensity(p);
     a.set([dt, p.rho1, p.rho2, p.mu1, p.mu2, p.sigma, rho0, p.noAdvection ? 0 : 1]);
     const stages = [[0, 1, dt], [0.5, 0.5, 0.5 * dt]];
     stages.forEach(([wOld, wNew, dtProj], k) => {
@@ -282,11 +293,14 @@ export class WebGPUSim implements Solver {
       a.set([wOld, wNew, dtProj, fo.thd, fo.G[0], fo.G[1], fo.thdd, 0], 8 + 8 * k);
     });
     a.set([p.wetting, 0, 0, 0], 24);
-    a.set([p.Troom, lampPeakFlux(p, this.nx, this.h), p.lampWidth * p.L, p.baseCover * this.Hs], 28);
+    a.set([p.Troom, lampPeakFlux(p, this.nx, this.ny, this.h), p.lampWidth * p.L, p.baseCover * this.Hs], 28);
     a.set([p.hWall, p.hCap, p.hFan, 0], 32);
     a.set([p.k1, p.k2, p.rho1 * p.cp1, p.rho2 * p.cp2], 36);
     a.set([p.beta1, p.beta2, p.Tref, 0], 40);
     a.set([p.rho1 - rho0, p.rho2 - rho0, 0, 0], 44);
+    a.set([p.Tsolid, p.Tliquid, p.rho1 * p.latent, p.mushC], 48);
+    a.set([p.mushEps, p.Tmu, p.muSlope1, p.muSlope2], 52);
+    a.set([p.sigmaSlope, 0, 0, 0], 56);
     this.dev.queue.writeBuffer(this.paramsUniform, 0, a);
   }
 

@@ -32,7 +32,7 @@ describe.each(engines)('$name', ({ make, available }) => {
   });
 
   it.skipIf(!available)('lets wax lighter than the liquid rise out of the pool', async () => {
-    const sim = await make({ ...lamp, rho1: 1022, initWaveAmp: -0.002, initWaveMode: 2 });
+    const sim = await make({ ...lamp, rho1: 1022, Tinit: 50, Troom: 50, initWaveAmp: -0.002, initWaveMode: 2 });
     // the ripple grows for about 10 s (Rayleigh–Taylor, slowed by the wax's viscosity), then
     // plumes break out of the 4.5 cm pool
     const top0 = await waxTop(sim);
@@ -43,7 +43,7 @@ describe.each(engines)('$name', ({ make, available }) => {
   });
 
   it.skipIf(!available)('keeps rising wax off the glass when the liquid wets it', async () => {
-    const sim = await make({ ...lamp, rho1: 1022, initWaveAmp: -0.002, initWaveMode: 2, wetting: 1 });
+    const sim = await make({ ...lamp, rho1: 1022, Tinit: 50, Troom: 50, initWaveAmp: -0.002, initWaveMode: 2, wetting: 1 });
     sim.advance(10, 4000);
     expect(await waxTop(sim)).toBeGreaterThan(0.07);                  // a plume has risen ...
     const F = await field(sim, 'F'), above = Math.ceil(0.2 * sim.ny); // ... and above the pool

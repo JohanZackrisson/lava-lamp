@@ -23,15 +23,21 @@ Milestones 1, 3 and 4 of 6 (see the build plan in docs/PLAN.md) are done:
 - **4:** buoyancy from temperature. Each liquid's density falls linearly as it warms, the wax's
   faster, so the wax turns lighter than the liquid above about 50 °C. In the warm-lamp start
   (everything at 45 °C) the bulb heats the bottom of the pool, plumes of wax rise, and after
-  about two and a half minutes the whole pool lifts off the bottom: the wax is still as runny
-  cold as warm, and nothing (no coil yet) holds the pool down. Milestone 5 adds both.
+  about two and a half minutes the whole pool lifted off the bottom, as the wax was as runny cold
+  as warm. Milestone 5 (under way) fixes that.
+- **5, first part:** the wax melts. It is solid below 40 °C and fully molten at 48 °C, takes
+  200 J/g of latent heat to melt, and solid or part-melted wax is held in place (the
+  enthalpy–porosity method). Molten wax and the liquid thin as they warm, and the interfacial
+  tension falls. The bulb's heat now comes in through the whole base: the bottom and the bottom
+  tenth of the side walls. A *warmed-up* start puts the liquid where the bulb's heat balances
+  the losses (about 56 °C) with the pool just melted, and snapshots (remembered in the browser or
+  saved to a file) let a run carry on later. Still to come: the coil, and blobs that bounce.
 
 Milestone 2, the lamp-shaped bottle, is parked: the first attempt (cells outside the glass made
 solid, a staircase wall) lets a flow start along the stepped walls in liquid that should stay
 still. Heat came first because it matters more.
 
-Next: milestone 5, wax behaviour (viscosity and melting with temperature, the coil, blobs that
-bounce), or back to the bottle shape.
+Next: the rest of milestone 5 (the coil, blobs that bounce off each other), then the bottle shape.
 
 ## Getting started
 
@@ -92,11 +98,12 @@ as Weymouth–Yue do for the volume fraction, so a uniform temperature stays exa
 it conducts, explicitly (heat conducts so slowly that its time-step limit, seconds, never binds),
 with the harmonic mean of the two cells' conductivities on each face. The boundary conditions:
 
-- bottom: the bulb's power times its efficiency (35 W × 50%), per metre of the slice's nominal
-  depth (its width), as a bell-shaped flux under the centre, normalised on the grid so exactly
-  that much goes in;
-- side walls: loss `hWall·(T - Troom)` through the air film and the glass, none on the bottom
-  tenth (inside the base), plus `hFan` on the top third;
+- bottom and the bottom tenth of the side walls (the part inside the base, which surrounds the
+  bulb): the bulb's power times its efficiency (35 W × 50%), per metre of the slice's nominal
+  depth (its width), spread evenly (`lampWidth` can focus it under the centre instead),
+  normalised on the grid so exactly that much goes in;
+- side walls above the base: loss `hWall·(T - Troom)` through the air film and the glass, plus
+  `hFan` on the top third;
 - top: the cap, `hCap + hFan`.
 
 Each wall loss is in series with the conduction across the half cell between the cell centre and
@@ -110,6 +117,22 @@ hottest and coldest cell, and the page shows them.
 weight goes into the pressure), computed as a difference directly so 32-bit floats keep the
 parts per million that drive the flow. The pressure equation and the inertia use the full
 density.
+
+**Melting.** The enthalpy–porosity method (Voller & Prakash 1987). The wax's molten fraction
+`fl` rises linearly from 0 at `Tsolid` (40 °C) to 1 at `Tliquid` (48 °C). Conduction adds heat
+as enthalpy: across the melt range the latent heat (200 J/g) raises the heat capacity tenfold,
+and a step that crosses `Tsolid` or `Tliquid` is split there, so exactly the heat conducted in
+goes in. Solid and mushy wax feel a drag `mushC·(1-fl)²/(fl³+mushEps)` per unit volume, applied
+implicitly in the momentum step and in the pressure equation's coefficients (so the projection
+sees solid wax as a very heavy liquid): solid wax creeps at under a micrometre per second, molten
+wax moves freely. The model holds solid wax where it is, as in a lamp's frozen pool; a blob that
+cooled below 40 °C mid-liquid would hang there rather than sink, which in a working lamp does
+not happen (the liquid stays above 40 °C).
+
+**Viscosity and tension with temperature.** `mu_i(T) = mu_i·exp(-muSlope_i·(T - 50 °C))` (wax
+halves about every 23 K, held at its 48 °C value below that; the liquid goes from about 2 mPa·s
+at 20 °C to 1 at 50), and `sigma(T) = sigma·(1 - 0.01·(T - 50 °C))` (1e-4 N/m per K). The Marangoni force of a
+varying tension is not included yet.
 
 Heat is carried as temperature, so where wax and liquid (with different heat capacities) swap
 places, the total heat is conserved only approximately; without flow the balance is exact.
@@ -131,7 +154,7 @@ results on every machine. Set `HARDWARE_GPU=1` to run them on the graphics card 
 
 | File | What it checks |
 |---|---|
-| `tests/unit/physics.test.ts` | PLIC cut volumes, initial interface and wax pool, grid and multigrid layout, body force, time-step limit, step splitting, two-layer wave theory, lamp defaults, bulb heat input, conduction time-step limit |
+| `tests/unit/physics.test.ts` | PLIC cut volumes, initial interface and wax pool, grid and multigrid layout, body force, time-step limit, step splitting, two-layer wave theory, lamp defaults, bulb heat input, conduction time-step limit, melting and latent heat, viscosity and tension with temperature, snapshot files, warm-start temperature |
 | `tests/gpu/conservation.test.ts` | each liquid's volume is conserved (drift < 1e-5) and F stays in [0, 1] while the interface overturns |
 | `tests/gpu/rest.test.ts` | a level interface stays at rest, with the right hydrostatic pressure gradient in each layer |
 | `tests/gpu/surface-tension.test.ts` | a static drop has the Laplace pressure jump σ/R (within 1.5%), and spurious currents stay below 5e-5 m/s |
@@ -140,6 +163,8 @@ results on every machine. Set `HARDWARE_GPU=1` to run them on the graphics card 
 | `tests/gpu/solver.test.ts` | reset, changing the grid, changing parameters while running, the CFL time-step limit |
 | `tests/gpu/heat.test.ts` | conduction reaches the exact steady profile of a slab heated below and cooled above (within 0.2%); stored heat changes by exactly heat in minus heat out; the flow carries heat without new hot or cold spots and keeps a uniform temperature uniform; both engines give the same temperature field |
 | `tests/gpu/buoyancy.test.ts` | a layer heated from below starts to convect within 5% of the textbook Rayleigh number (1296, fixed flux below, fixed temperature above); a wax blob warmer than 50 °C rises, a cooler one sinks, one at the crossover stays still; a liquid warmer above than below stays at rest |
+| `tests/gpu/melting.test.ts` | solid wax stays in place even when 3% lighter than the liquid, and rises once molten; heating a slab of wax puts every joule into sensible plus latent heat, and without latent heat the same heat makes it far hotter |
+| `tests/gpu/state.test.ts` | a run saved to a snapshot and loaded into a fresh solver carries on exactly as the original |
 | `tests/gpu/lamp.test.ts` | with the lamp's liquids: cold wax rests at the bottom; wax lighter than the liquid rises out of the pool, and does not touch the side walls when the liquid wets the glass |
 
 The solver tests keep liquid-sim's water and oil (`tests/shared/reference.ts`), so the reused

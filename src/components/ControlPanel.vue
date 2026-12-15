@@ -1,7 +1,10 @@
 <script setup lang="ts">
 // All controls in the side panel. They edit `settings`; the controller applies the changes.
 import { computed, ref } from 'vue';
-import { PRESETS, applyPreset, hud, restart, runProfile, settings, toggleEngine, usingWebGLOnly, type PresetName } from '../controller';
+import {
+  PRESETS, applyPreset, hud, loadSnapshotFile, rememberSnapshot, restart, restoreSnapshot, runProfile, saveSnapshotFile,
+  settings, toggleEngine, usingWebGLOnly, type PresetName,
+} from '../controller';
 import { DEFAULTS, crossoverTemperature, type ViewMode } from '../sim';
 import RangeControl from './RangeControl.vue';
 import SegmentedControl from './SegmentedControl.vue';
@@ -24,6 +27,13 @@ const densityGap = computed(() => settings.rho1 - settings.rho2);
 // temperature at which the wax becomes lighter than the liquid
 const crossover = computed(() => crossoverTemperature({ ...DEFAULTS, rho1: settings.rho1, rho2: settings.rho2 }));
 
+const fileInput = ref<HTMLInputElement | null>(null);
+function onFile(e: Event) {
+  const f = (e.target as HTMLInputElement).files?.[0];
+  if (f) loadSnapshotFile(f);
+  (e.target as HTMLInputElement).value = '';
+}
+
 const copied = ref(false);
 function copyProfile() {
   navigator.clipboard.writeText(hud.profile).then(() => { copied.value = true; }, () => {});
@@ -43,6 +53,21 @@ function copyProfile() {
         <option v-for="[name, p] in presets" :key="name" :value="name">{{ p.label }}</option>
       </select>
     </label>
+
+    <fieldset>
+      <legend>Snapshots</legend>
+      <div class="row">
+        <button title="Keep the current state in this browser" @click="rememberSnapshot">Remember</button>
+        <button title="Go back to the remembered state" @click="restoreSnapshot">Go back</button>
+      </div>
+      <div class="row">
+        <button title="Download the current state" @click="saveSnapshotFile">Save file</button>
+        <button title="Carry on from a saved file" @click="fileInput?.click()">Load file</button>
+      </div>
+      <input ref="fileInput" type="file" accept=".json,application/json" hidden @change="onFile" />
+      <p v-if="hud.snapshot" class="note">{{ hud.snapshot }}</p>
+      <p class="note">Warming a lamp up takes hours of simulated time. Remember or save it once it is warm, and carry on from there.</p>
+    </fieldset>
 
     <fieldset>
       <legend>Wax</legend>
@@ -74,8 +99,9 @@ function copyProfile() {
       <RangeControl v-model="settings.Troom" label="Room temperature" :min="10" :max="35" :step="0.5" :format="v => v.toFixed(1) + ' °C'" />
       <RangeControl v-model="settings.hFan" label="Extra cooling at the top" :min="0" :max="30" :step="1" :format="v => v.toFixed(0) + ' W/m²K'" />
       <p class="note">
-        Half of the bulb's power heats the liquid through the bottom. The glass and the cap lose
-        heat to the room; the bottom tenth of the glass sits in the base and loses none.
+        Half of the bulb's power heats the liquid, evenly through the bottom and the bottom tenth
+        of the glass, which sits inside the base. Above the base the glass and the cap lose heat to
+        the room.
       </p>
     </fieldset>
 

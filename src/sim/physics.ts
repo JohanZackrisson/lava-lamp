@@ -44,17 +44,35 @@ export interface SimParams {
    * Tref. β1, β2: volumetric expansion coefficients of the wax and the liquid (1/K).
    */
   Tref: number; beta1: number; beta2: number;
+  // ---- wax behaviour (milestone 5)
+  /**
+   * Melting. The wax is solid below Tsolid and fully molten above Tliquid; between them its molten
+   * fraction rises linearly and it absorbs the latent heat `latent` (J/kg). Solid and mushy wax is
+   * held in place by a drag mushC·(1-fl)²/(fl³+mushEps) (kg/m³·s), the enthalpy–porosity method of
+   * Voller & Prakash (1987).
+   */
+  Tsolid: number; Tliquid: number; latent: number; mushC: number; mushEps: number;
+  /**
+   * Viscosities fall exponentially with temperature: mu_i(T) = mu_i·exp(-muSlope_i·(T - Tmu)),
+   * with mu1, mu2 the values at Tmu. The wax's is held at its Tliquid value below Tliquid (the drag
+   * takes over from there).
+   */
+  Tmu: number; muSlope1: number; muSlope2: number;
+  /** interfacial tension falls with temperature: sigma(T) = sigma·(1 - sigmaSlope·(T - Tmu)), at least sigma/10 */
+  sigmaSlope: number;
   /** specific heat capacity of the wax and of the liquid (J/kg·K) */
   cp1: number; cp2: number;
   /** thermal conductivity of the wax and of the liquid (W/m·K) */
   k1: number; k2: number;
-  /** bulb power (W), the fraction of it that reaches the liquid, and the width of the heated
-   *  patch under the centre (standard deviation, as a fraction of L) */
+  /** bulb power (W), the fraction of it that reaches the liquid, and how the heat spreads over the
+   *  bottom (a bell of this standard deviation, as a fraction of L; large = even). The base
+   *  surrounds the bottom of the bottle, so the walls inside it (baseCover) are heated too, with
+   *  the bottom's average flux. */
   lampPower: number; lampEff: number; lampWidth: number;
   /** heat transfer coefficients to room air (W/m²·K): side walls (air film plus glass), cap,
    *  and extra cooling on the cap and the top third of the walls (like a fan) */
   hWall: number; hCap: number; hFan: number;
-  /** the bottom part of the walls that sits inside the lamp's base and loses no heat (fraction of the height) */
+  /** the bottom part of the walls that sits inside the lamp's base: heated, and losing no heat to the room (fraction of the height) */
   baseCover: number;
   /** debugging: keep the interface fixed */
   freezeF?: boolean;
@@ -78,9 +96,18 @@ export const DEFAULTS: SimParams = {
   TinitSlope: 0, TinitWave: 0,
   Tref: 20,                    // rho1, rho2 are the densities at 20 °C
   beta1: 6.8e-4, beta2: 5.7e-4,   // Walker's patent (US3570156): the wax expands faster, so the densities cross at 50 °C
+
+  // wax behaviour (docs/PLAN.md, "Properties"; estimates to be tuned in milestone 6)
+  Tsolid: 40, Tliquid: 48,     // melt range; the patents give fluid at 45–50 °C
+  latent: 2.0e5,               // paraffin 200–220 J/g
+  mushC: 1e7, mushEps: 0.1,    // solid wax creeps at under a micrometre per second
+  Tmu: 50,                     // mu1, mu2 and sigma are the values at 50 °C
+  muSlope1: 0.03,              // molten wax: viscosity halves every 23 K (estimate)
+  muSlope2: 0.025,             // water with 30% glycol: about 2 mPa·s at 20 °C, 1 at 50
+  sigmaSlope: 0.01,            // 1% per K: 1e-4 N/m per K, typical of oil–water interfaces
   cp1: 2500, cp2: 3800,        // paraffin 2.1–2.9 J/g·K; water with 30% glycol (estimate)
   k1: 0.2, k2: 0.5,            // estimates
-  lampPower: 35, lampEff: 0.5, lampWidth: 0.15,   // 35 W bulb (Mathmos Astro), half of it into the liquid
+  lampPower: 35, lampEff: 0.5, lampWidth: 10,     // 35 W bulb (Mathmos Astro), half of it into the liquid, evenly over the base
   hWall: 7.8,                  // 1/(1/8 W/m²K air + 3 mm glass / 1.1 W/m·K)
   hCap: 10, hFan: 0,           // the metal cap loses a little more than the glass
   baseCover: 0.1,
@@ -158,9 +185,15 @@ export function stableTimeStep(p: SimParams, h: number, umax: number): number {
  * (p.cfl·h/umax; the interface advection is designed for CFL ≤ 0.5).
  */
 export function timeStepLimits(p: SimParams, h: number, umax: number): { capillary: number; viscous: number; thermal: number; advective: number } {
-  const capillary = Math.sqrt((p.rho1 + p.rho2) * 0.5 * h ** 3 / (2 * Math.PI * Math.max(p.sigma, 1e-12))) * p.capf;
-  const nuMax = Math.max(p.mu1 / p.rho1, p.mu2 / p.rho2);
-  const viscous = 0.8 * h * h / (4 * nuMax);
+  // the largest tension and viscosities: at the coldest temperature the lamp can have
+  const Tcold = Math.min(p.Troom, p.Tinit, p.TinitWax ?? p.Tinit) - 5;
+  const capillary = Math.sqrt((p.rho1 + p.rho2) * 0.5 * h ** 3 / (2 * Math.PI * Math.max(sigmaAt(p, Tcold), 1e-12))) * p.capf;
+  const nuMax = Math.max(viscosityAt(p, 1, Tcold) / p.rho1, viscosityAt(p, 2, Tcold) / p.rho2);
+  // The full stress tensor (2μ on the normal terms) puts the largest eigenvalue of the explicit
+  // viscous operator at about 12ν/h² for modes the projection does not remove exactly, so the
+  // limit is h²/6ν, with a margin: 0.55·h²/4ν. (0.8·h²/4ν, enough for the plain Laplacian, let
+  // checkerboard noise grow in the thick wax.)
+  const viscous = 0.55 * h * h / (4 * nuMax);
   const advective = p.cfl * h / Math.max(umax, 1e-6);
   // explicit conduction: dt·α·4/h² ≤ 1 for the most diffusive liquid (with a 20% margin, as for viscosity)
   const alphaMax = Math.max(p.k1 / (p.rho1 * p.cp1), p.k2 / (p.rho2 * p.cp2));
@@ -200,14 +233,16 @@ export function bodyForcing(p: SimParams, Hs: number): BodyForcing {
 export const heatInput = (p: SimParams): number => p.lampPower * p.lampEff / p.L;
 
 /**
- * Peak heat flux through the bottom (W/m²): the flux is q0·exp(-(x - L/2)²/2s²), with q0 chosen
- * so the flux summed over the bottom faces of the grid is exactly heatInput (no heat goes missing
- * to the discretisation).
+ * Peak heat flux from the bulb (W/m²). Through the bottom the flux is q0·exp(-(x - L/2)²/2s²);
+ * through the side walls inside the base (cells whose centre is below baseCover of the height)
+ * it is q0. q0 is chosen so the flux summed over these faces of the grid is exactly heatInput (no
+ * heat goes missing to the discretisation).
  */
-export function lampPeakFlux(p: SimParams, nx: number, h: number): number {
-  const s = p.lampWidth * p.L;
+export function lampPeakFlux(p: SimParams, nx: number, ny: number, h: number): number {
+  const s = p.lampWidth * p.L, baseY = p.baseCover * ny * h;
   let sum = 0;
   for (let i = 0; i < nx; i++) sum += Math.exp(-(((i + 0.5) * h - p.L / 2) ** 2) / (2 * s * s)) * h;
+  for (let j = 0; j < ny; j++) if ((j + 0.5) * h < baseY) sum += 2 * h;
   return heatInput(p) / sum;
 }
 
@@ -222,6 +257,28 @@ export function crossoverTemperature(p: SimParams): number {
   return slope === 0 ? NaN : p.Tref + (p.rho2 - p.rho1) / slope;
 }
 
+/** Molten fraction of the wax at temperature T (0 solid, 1 molten). */
+export const moltenFraction = (p: SimParams, T: number): number =>
+  Math.min(1, Math.max(0, (T - p.Tsolid) / (p.Tliquid - p.Tsolid)));
+
+/** Viscosity of the wax (i = 1) or the liquid (i = 2) at temperature T (Pa·s). */
+export function viscosityAt(p: SimParams, i: 1 | 2, T: number): number {
+  return i === 1 ? p.mu1 * Math.exp(-p.muSlope1 * (Math.max(T, p.Tliquid) - p.Tmu)) : p.mu2 * Math.exp(-p.muSlope2 * (T - p.Tmu));
+}
+
+/** Interfacial tension at temperature T (N/m). */
+export const sigmaAt = (p: SimParams, T: number): number => p.sigma * Math.max(1 - p.sigmaSlope * (T - p.Tmu), 0.1);
+
+/**
+ * Heat per unit volume a cell with wax fraction F holds above Troom (J/m³), latent heat of melting
+ * included.
+ */
+export function enthalpy(p: SimParams, F: number, T: number): number {
+  const f = Math.min(1, Math.max(0, F));
+  return f * p.rho1 * (p.cp1 * (T - p.Troom) + p.latent * (moltenFraction(p, T) - moltenFraction(p, p.Troom)))
+    + (1 - f) * p.rho2 * p.cp2 * (T - p.Troom);
+}
+
 /** Reference density subtracted from the gravity term (the hydrostatic part goes into the pressure). */
 export const referenceDensity = (p: SimParams): number => 0.5 * (p.rho1 + p.rho2);
 
@@ -234,6 +291,16 @@ export function initialTemperature(p: SimParams, F: Float32Array, nx: number, ny
     T[j * nx + i] = p.TinitWax === undefined ? liquid : f * p.TinitWax + (1 - f) * liquid;
   }
   return T;
+}
+
+/**
+ * Rough steady temperature of a well-stirred lamp (°C): where the bulb's heat equals what the
+ * glass above the base and the cap lose to the room. The real lamp is warmer at the bottom and
+ * cooler at the top, but this is close enough to start a run near its working state.
+ */
+export function warmEquilibrium(p: SimParams, Hs: number): number {
+  const loss = 2 * (1 - p.baseCover) * Hs * p.hWall + 2 * (Hs / 3) * p.hFan + p.L * (p.hCap + p.hFan);   // W/m per K
+  return p.Troom + heatInput(p) / Math.max(loss, 1e-9);
 }
 
 /** Volumetric heat capacity ρ·c_p of a cell with wax fraction F (J/m³·K). */

@@ -20,7 +20,7 @@ import {
   stableTimeStep, advanceBy, bodyForcing, initialVolumeFraction, lampPeakFlux, initialTemperature, referenceDensity,
   type SimParams, type LevelSize,
 } from '../physics';
-import type { Field, FieldName, ProfileResult, RenderView, SimStats, Solver } from '../types';
+import type { Field, FieldName, ProfileResult, RenderView, SimState, SimStats, Solver } from '../types';
 import { GLKernels, type Texture } from './kernels';
 
 interface Level extends LevelSize {
@@ -112,6 +112,16 @@ export class WebGLSim implements Solver {
     this.stats = { vol1: this.V0, vol0: this.V0, ke: 0, umax: 0, over: 0, heat: 0, heatLoss: 0, Tmax: p.Tinit, Tmin: p.Tinit };
   }
 
+  loadState(s: SimState): void {
+    this.reset(s.params);
+    const f = s.fields, k = this.k;
+    k.upload(this.F[0], f.F); k.upload(this.T[0], f.T); k.upload(this.U[0], f.U); k.upload(this.V[0], f.V); k.upload(this.P[0], f.P);
+    this.V0 = f.F.reduce((a, b) => a + b, 0);
+    this.time = s.time; this.steps = s.steps;
+    this.stats = { ...this.stats, vol1: this.V0, vol0: this.V0 };
+    this.computeStats();
+  }
+
   private freeTextures(): void {
     const all = [...this.F, ...this.T, ...this.U, ...this.V, ...this.P, ...this.reduction, ...this.heatReduction,
       ...this.levels.flatMap(L => [...L.phi, L.rhs, L.bx, L.by])];
@@ -129,14 +139,17 @@ export class WebGLSim implements Solver {
     return {
       rho1: p.rho1, rho2: p.rho2, mu1: p.mu1, mu2: p.mu2, sigma: p.sigma,
       b1: p.beta1, b2: p.beta2, Tref: p.Tref, d1: p.rho1 - rho0, d2: p.rho2 - rho0,
+      Tsolid: p.Tsolid, Tliquid: p.Tliquid, mushC: p.mushC, mushEps: p.mushEps, Tmu: p.Tmu,
+      ms1: p.muSlope1, ms2: p.muSlope2, sigSlope: p.sigmaSlope,
     };
   }
   /** Uniforms of the heat kernels (the HEAT block in shaders.ts). */
   private get heatUniforms() {
     const p = this.p;
     return {
-      Troom: p.Troom, q0: lampPeakFlux(p, this.nx, this.h), lampS: p.lampWidth * p.L, baseY: p.baseCover * this.Hs,
+      Troom: p.Troom, q0: lampPeakFlux(p, this.nx, this.ny, this.h), lampS: p.lampWidth * p.L, baseY: p.baseCover * this.Hs,
       hWall: p.hWall, hCap: p.hCap, hFan: p.hFan, k1: p.k1, k2: p.k2, rc1: p.rho1 * p.cp1, rc2: p.rho2 * p.cp2,
+      Tsolid: p.Tsolid, Tliquid: p.Tliquid, latV: p.rho1 * p.latent,
     };
   }
 
@@ -150,7 +163,7 @@ export class WebGLSim implements Solver {
 
     k.run('curvature', this.Kraw, { N, h, tF: Fnew, wetting: this.p.wetting });
     k.run('curvatureFill', this.K, { N, h, tK: this.Kraw });
-    this.densityCoefficients(Fnew);
+    this.densityCoefficients(Fnew, dt);
 
     // stage 1: u1 = P(u^n + dt R(u^n))
     this.momentum({ U: U0, V: V0, Ubase: U0, Vbase: V0, F: Fnew, wOld: 0, wNew: 1, dt, t: this.time, Uout: U1, Vout: V1 });
@@ -203,10 +216,10 @@ export class WebGLSim implements Solver {
     this.k.run('momentumV', s.Vout, uniforms);
   }
 
-  /** β = 1/ρ on the faces of every multigrid level. Depends only on F, so once per step. */
-  private densityCoefficients(F: Texture): void {
+  /** β = 1/(ρ + dt·drag) on the faces of every multigrid level. Depends on F, T and dt, so once per step. */
+  private densityCoefficients(F: Texture, dt: number): void {
     const k = this.k, lv = this.levels, L0 = lv[0];
-    const u = { N: [L0.w, L0.h], tF: F, tT: this.T[0], ...this.material };
+    const u = { N: [L0.w, L0.h], tF: F, tT: this.T[0], dt, ...this.material };
     k.run('betaX', L0.bx, u);
     k.run('betaY', L0.by, u);
     for (let l = 1; l < lv.length; l++) {
@@ -365,7 +378,7 @@ export class WebGLSim implements Solver {
         k.run('curvature', this.Kraw, { N, h, tF: this.F[0], wetting: this.p.wetting });
         k.run('curvatureFill', this.K, { N, h, tK: this.Kraw });
       });
-      const coefficients = time(() => this.densityCoefficients(this.F[0]));
+      const coefficients = time(() => this.densityCoefficients(this.F[0], dt));
       const momentum = time(() => this.momentum({ U: this.U[0], V: this.V[0], Ubase: this.U[0], Vbase: this.V[0], F: this.F[0], wOld: 0, wNew: 1, dt, t: this.time, Uout: this.U[1], Vout: this.V[1] }));
       const vcycle = time(() => { k.run('divergence', L0.rhs, { N, h, tU: this.U[1], tV: this.V[1] }); this.vcycle(0, true); });
       const correction = time(() => {

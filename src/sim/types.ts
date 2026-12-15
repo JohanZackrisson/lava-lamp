@@ -45,6 +45,10 @@ export interface ProfileResult {
   grid: string; dt: number; renderer: string;
 }
 
+/** Everything needed to carry on a run later (see state.ts). */
+export type StateField = 'F' | 'T' | 'U' | 'V' | 'P';
+export interface SimState { params: SimParams; time: number; steps: number; fields: Record<StateField, Float32Array<ArrayBuffer>> }
+
 export interface Solver {
   readonly backend: 'webgl2' | 'webgpu';
   /** current parameters; the forcing and liquid properties may be changed between steps */
@@ -55,6 +59,8 @@ export interface Solver {
   dtLast: number;
   stats: SimStats;
   reset(opts?: Partial<SimParams>): void;
+  /** carry on from a saved state (resets to its parameters first) */
+  loadState(s: SimState): void;
   step(dt: number): void;
   /** run equal stable steps covering T seconds (at most maxSteps); returns the number taken */
   advance(T: number, maxSteps?: number): number;

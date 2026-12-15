@@ -31,6 +31,9 @@ struct Params {               // rewritten before every step
   heatC: vec4f,               // k1, k2, rho1·cp1, rho2·cp2
   buoy: vec4f,                // beta1, beta2 (expansion, 1/K), Tref, -
   dev: vec4f,                 // rho1 - rho0, rho2 - rho0 (densities at Tref minus the reference density), -, -
+  wax: vec4f,                 // Tsolid, Tliquid, rho1·latent (J/m³), mushC
+  wax2: vec4f,                // mushEps, Tmu, muSlope1, muSlope2
+  wax3: vec4f,                // sigmaSlope, -, -, -
 };
 struct Level { nx: i32, ny: i32, coarseNx: i32, coarseNy: i32, h: f32, _pad: f32, sorOmega: f32, _pad2: f32 };
 struct Reduce { nx: i32, ny: i32, inNx: i32, inNy: i32 };
@@ -211,7 +214,27 @@ KERNELS.heatAdvectY = heatAdvectKernel('y');
 
 const HEAT = `
 fn cellK(F0: f32) -> f32 { let F = clamp(F0, 0.0, 1.0); return F * params.heatC.x + (1.0 - F) * params.heatC.y; }
-fn cellRC(F0: f32) -> f32 { let F = clamp(F0, 0.0, 1.0); return F * params.heatC.z + (1.0 - F) * params.heatC.w; }
+fn molten(T: f32) -> f32 { return clamp((T - params.wax.x) / (params.wax.y - params.wax.x), 0.0, 1.0); }
+fn enthalpy(F0: f32, T: f32) -> f32 {
+  let F = clamp(F0, 0.0, 1.0); let Troom = params.heatA.x;
+  return F * (params.heatC.z * (T - Troom) + params.wax.z * (molten(T) - molten(Troom))) + (1.0 - F) * params.heatC.w * (T - Troom);
+}
+// see addHeat in the WebGL kernels
+fn addHeat(F0: f32, T0: f32, dH0: f32) -> f32 {
+  let F = clamp(F0, 0.0, 1.0); let Ts = params.wax.x; let Tl = params.wax.y;
+  let lat = params.wax.z / (Tl - Ts);
+  var T = T0; var dH = dH0;
+  for (var k = 0; k < 3; k++) {
+    let up = dH > 0.0;
+    let melting = select(T > Ts && T <= Tl, T >= Ts && T < Tl, up);
+    let c = F * (params.heatC.z + select(0.0, lat, melting)) + (1.0 - F) * params.heatC.w;
+    let Tn = T + dH / c;
+    let b = select(select(select(-1e30, Ts, T > Ts), Tl, T > Tl), select(select(1e30, Tl, T < Tl), Ts, T < Ts), up);
+    if (select(Tn >= b, Tn <= b, up)) { return Tn; }
+    dH -= c * (b - T); T = b;
+  }
+  return T;
+}
 fn robin(hc: f32, T: f32, k: f32) -> f32 { return hc * (T - params.heatA.x) / (1.0 + 0.5 * hc * grid.h / k); }
 fn heatLoss(c: vec2i, T: f32, k: f32) -> f32 {
   let h = grid.h; let y = (f32(c.y) + 0.5) * h; let Hs = f32(grid.ny) * h;
@@ -223,10 +246,18 @@ fn heatLoss(c: vec2i, T: f32, k: f32) -> f32 {
   return s;
 }
 fn lampFlux(c: vec2i) -> f32 {
-  if (c.y != 0) { return 0.0; }
-  let x = (f32(c.x) + 0.5) * grid.h - 0.5 * f32(grid.nx) * grid.h;
-  let sd = params.heatA.z;
-  return params.heatA.y * exp(-x * x / (2.0 * sd * sd));
+  var q = 0.0;
+  let q0 = params.heatA.y;
+  if (c.y == 0) {
+    let x = (f32(c.x) + 0.5) * grid.h - 0.5 * f32(grid.nx) * grid.h;
+    let sd = params.heatA.z;
+    q += q0 * exp(-x * x / (2.0 * sd * sd));
+  }
+  if ((f32(c.y) + 0.5) * grid.h < params.heatA.w) {
+    if (c.x == 0) { q += q0; }
+    if (c.x == grid.nx - 1) { q += q0; }
+  }
+  return q;
 }
 `;
 KERNELS.heatDiffuse = {
@@ -244,7 +275,7 @@ KERNELS.heatDiffuse = {
     s += 2.0 * k * kn / (k + kn) * (tAt(n) - T) / (h * h);
   }
   s += (lampFlux(c) - heatLoss(c, T, k)) / h;
-  Tout[o] = T + params.dt * s / cellRC(F);`),
+  Tout[o] = addHeat(F, T, params.dt * s);`),
 };
 KERNELS.heatStats = {
   bindings: [['grid', 'grid'], ['params', 'params'], ['Ts', 'read'], ['Fs', 'read'], ['Out', 'write4']],
@@ -252,7 +283,7 @@ KERNELS.heatStats = {
   if (c.x >= nx || c.y >= ny) { return; }
   let o = c.x + c.y * nx;
   let T = Ts[o]; let F = Fs[o];
-  Out[o] = vec4f(cellRC(F) * (T - params.heatA.x) * h * h, heatLoss(c, T, cellK(F)) * h, T, -T);`),
+  Out[o] = vec4f(enthalpy(F, T) * h * h, heatLoss(c, T, cellK(F)) * h, T, -T);`),
 };
 
 // ---------- curvature ----------
@@ -330,9 +361,17 @@ fn densityDev(F0: f32, T: f32) -> f32 {
   let F = clamp(F0, 0.0, 1.0); let dT = T - params.buoy.z;
   return F * (params.dev.x - params.rho1 * params.buoy.x * dT) + (1.0 - F) * (params.dev.y - params.rho2 * params.buoy.y * dT);
 }`;
-const MOMENTUM_COMMON = CELL_AT + TEMP_AT + DENSITY_T + `
-fn viscosity(F0: f32) -> f32 { let F = clamp(F0, 0.0, 1.0); return F * params.mu1 + (1.0 - F) * params.mu2; }
-fn muCell(i: i32, j: i32) -> f32 { return viscosity(cellAt(vec2i(i, j))); }
+// wax behaviour: see the WebGL kernels
+const WAX = `
+fn moltenW(T: f32) -> f32 { return clamp((T - params.wax.x) / (params.wax.y - params.wax.x), 0.0, 1.0); }
+fn drag(F: f32, T: f32) -> f32 { let fl = moltenW(T); return clamp(F, 0.0, 1.0) * params.wax.w * (1.0 - fl) * (1.0 - fl) / (fl * fl * fl + params.wax2.x); }
+fn viscosity(F0: f32, T: f32) -> f32 {
+  let F = clamp(F0, 0.0, 1.0);
+  return F * params.mu1 * exp(-params.wax2.z * (max(T, params.wax.y) - params.wax2.y)) + (1.0 - F) * params.mu2 * exp(-params.wax2.w * (T - params.wax2.y));
+}
+fn sigmaAt(T: f32) -> f32 { return params.sigma * max(1.0 - params.wax3.x * (T - params.wax2.y), 0.1); }`;
+const MOMENTUM_COMMON = CELL_AT + TEMP_AT + DENSITY_T + WAX + `
+fn muCell(i: i32, j: i32) -> f32 { return viscosity(cellAt(vec2i(i, j)), tAt(vec2i(i, j))); }
 fn muCorner(i: i32, j: i32) -> f32 { return 4.0 / (1.0 / muCell(i-1, j-1) + 1.0 / muCell(i, j-1) + 1.0 / muCell(i-1, j) + 1.0 / muCell(i, j)); }
 fn Ug(i0: i32, j0: i32) -> f32 { var i = i0; var j = j0; var s = 1.0; let nx = grid.nx; let ny = grid.ny;
   if (i < 0) { i = -i; s = -s; } else if (i > nx) { i = 2 * nx - i; s = -s; }
@@ -367,12 +406,13 @@ const MOMENTUM_U = `
   let txr = 2.0 * muCell(i, j) * (Ug(i+1, j) - u0) / h; let txl = 2.0 * muCell(i-1, j) * (u0 - Ug(i-1, j)) / h;
   let visc = ((txr - txl) + (tauxy(i, j+1) - tauxy(i, j))) / (h * rho);
   let kf = faceCurvature(K[(i-1) + j * nx], K[i + j * nx]);
-  let tension = params.sigma * kf * (Fr - Fl) / (h * rho);
+  let tension = sigmaAt(0.5 * (Tl + Tr)) * kf * (Fr - Fl) / (h * rho);
+  let D = dt * 0.5 * (drag(Fl, Tl) + drag(Fr, Tr));
   let r = vec2f(f32(i) * h, (f32(j) + 0.5) * h) - grid.pivot;
   let body = 0.5 * (densityDev(Fl, Tl) + densityDev(Fr, Tr)) / rho * S.gEff.x + S.alpha * r.y + S.omega * S.omega * r.x + 2.0 * S.omega * vbar;
-  let gradP = (P[i + j * nx] - P[(i-1) + j * nx]) / (h * rho);
+  let gradP = (P[i + j * nx] - P[(i-1) + j * nx]) / (h * (rho + D));
   let rhs = -params.advect * adv + visc + tension + body;
-  Uout[o] = S.wOld * Ubase[o] + S.wNew * (u0 + dt * rhs) - S.dtProj * gradP;`;
+  Uout[o] = (S.wOld * Ubase[o] + S.wNew * (u0 + dt * rhs)) * rho / (rho + D) - S.dtProj * gradP;`;
 const MOMENTUM_V = `
   if (c.x >= nx || c.y > ny) { return; }
   let i = c.x; let j = c.y; let o = i + j * nx;
@@ -387,12 +427,13 @@ const MOMENTUM_V = `
   let tyt = 2.0 * muCell(i, j) * (Vg(i, j+1) - v0) / h; let tyb = 2.0 * muCell(i, j-1) * (v0 - Vg(i, j-1)) / h;
   let visc = ((tyt - tyb) + (tauxy(i+1, j) - tauxy(i, j))) / (h * rho);
   let kf = faceCurvature(K[i + (j-1) * nx], K[i + j * nx]);
-  let tension = params.sigma * kf * (Ft - Fb) / (h * rho);
+  let tension = sigmaAt(0.5 * (Tb + Tt)) * kf * (Ft - Fb) / (h * rho);
+  let D = dt * 0.5 * (drag(Fb, Tb) + drag(Ft, Tt));
   let r = vec2f((f32(i) + 0.5) * h, f32(j) * h) - grid.pivot;
   let body = 0.5 * (densityDev(Fb, Tb) + densityDev(Ft, Tt)) / rho * S.gEff.y - S.alpha * r.x + S.omega * S.omega * r.y - 2.0 * S.omega * ubar;
-  let gradP = (P[i + j * nx] - P[i + (j-1) * nx]) / (h * rho);
+  let gradP = (P[i + j * nx] - P[i + (j-1) * nx]) / (h * (rho + D));
   let rhs = -params.advect * adv + visc + tension + body;
-  Vout[o] = S.wOld * Vbase[o] + S.wNew * (v0 + dt * rhs) - S.dtProj * gradP;`;
+  Vout[o] = (S.wOld * Vbase[o] + S.wNew * (v0 + dt * rhs)) * rho / (rho + D) - S.dtProj * gradP;`;
 KERNELS.momentumU = { bindings: [...MOMENTUM_BINDINGS, ['Ubase', 'read'], ['Uout', 'write']], src: MOMENTUM_COMMON + onGrid(MOMENTUM_U) };
 KERNELS.momentumV = { bindings: [...MOMENTUM_BINDINGS, ['Vbase', 'read'], ['Vout', 'write']], src: MOMENTUM_COMMON + onGrid(MOMENTUM_V) };
 // both components in one dispatch over (nx + 1) × (ny + 1); needs 10 storage buffers, so only
@@ -405,15 +446,17 @@ KERNELS.momentum = {
 // ---------- pressure projection and multigrid ----------
 KERNELS.beta = {       // β on the x and y faces, one dispatch over (nx + 1) × (ny + 1)
   bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Ts', 'read'], ['BetaX', 'write'], ['BetaY', 'write']],
-  src: CELL_AT + TEMP_AT + DENSITY_T + fusedOnGrid([`
+  src: CELL_AT + TEMP_AT + DENSITY_T + WAX + `
+fn coef(c: vec2i) -> f32 { let F = cellAt(c); let T = tAt(c); return density(F, T) + params.dt * drag(F, T); }
+` + fusedOnGrid([`
   if (c.x > nx || c.y >= ny) { return; }
   let o = c.x + c.y * (nx + 1);
   if (c.x == 0 || c.x == nx) { BetaX[o] = 0.0; return; }
-  BetaX[o] = 2.0 / (density(cellAt(c - vec2i(1, 0)), tAt(c - vec2i(1, 0))) + density(cellAt(c), tAt(c)));`, `
+  BetaX[o] = 2.0 / (coef(c - vec2i(1, 0)) + coef(c));`, `
   if (c.x >= nx || c.y > ny) { return; }
   let o = c.x + c.y * nx;
   if (c.y == 0 || c.y == ny) { BetaY[o] = 0.0; return; }
-  BetaY[o] = 2.0 / (density(cellAt(c - vec2i(0, 1)), tAt(c - vec2i(0, 1))) + density(cellAt(c), tAt(c)));`]),
+  BetaY[o] = 2.0 / (coef(c - vec2i(0, 1)) + coef(c));`]),
 };
 // dispatched over (w + 1) × (h + 1) with the coarse level's uniforms; the fine level is twice as large
 KERNELS.coarsenBeta = {
