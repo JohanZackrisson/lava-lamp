@@ -25,8 +25,9 @@ export const settings = reactive({
   preset: 'warm' as PresetName,
   rho1: DEFAULTS.rho1, mu1: DEFAULTS.mu1, rho2: DEFAULTS.rho2, mu2: DEFAULTS.mu2, sigma: DEFAULTS.sigma,
   wetting: DEFAULTS.wetting,
-  /** heat: bulb power (W), room temperature (°C), extra cooling at the top (W/m²·K) */
-  lampPower: DEFAULTS.lampPower, Troom: DEFAULTS.Troom, hFan: DEFAULTS.hFan,
+  /** heat: bulb power (W), room temperature (°C), cooling of the side glass and of the cap, and
+   *  extra cooling of the cap and the top third (W/m²·K) */
+  lampPower: DEFAULTS.lampPower, Troom: DEFAULTS.Troom, hWall: DEFAULTS.hWall, hCap: DEFAULTS.hCap, hFan: DEFAULTS.hFan,
   L: DEFAULTS.L, H: DEFAULTS.H, nx: DEFAULTS.nx,
   /** wax pool depth as a fraction of the height, and a small ripple on it to seed instabilities (m) */
   initLevel: DEFAULTS.initLevel, initWaveAmp: 0,
@@ -66,7 +67,7 @@ function liveParams(): Partial<SimParams> {
   return {
     rho1: settings.rho1, mu1: settings.mu1, rho2: settings.rho2, mu2: settings.mu2, sigma: settings.sigma,
     wetting: settings.wetting, cfl: settings.cfl, capf: settings.capf,
-    lampPower: settings.lampPower, Troom: settings.Troom, hFan: settings.hFan,
+    lampPower: settings.lampPower, Troom: settings.Troom, hWall: settings.hWall, hCap: settings.hCap, hFan: settings.hFan,
   };
 }
 /** All parameters; container size, resolution and the initial state need a reset. */
@@ -103,7 +104,7 @@ export function applyPreset(name: PresetName): void {
 }
 
 watch(() => [settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.wetting, settings.cfl, settings.capf,
-  settings.lampPower, settings.Troom, settings.hFan], applyLive);
+  settings.lampPower, settings.Troom, settings.hWall, settings.hCap, settings.hFan], applyLive);
 watch(() => [settings.L, settings.H, settings.nx, settings.initLevel], (now, before) => {
   if (loadingSnapshot || now.every((v, i) => v === before[i])) return;
   restart();
@@ -122,7 +123,7 @@ function useSnapshot(text: string): void {
   loadingSnapshot = true;   // the settings below follow the snapshot without restarting
   Object.assign(settings, {
     rho1: p.rho1, mu1: p.mu1, rho2: p.rho2, mu2: p.mu2, sigma: p.sigma, wetting: p.wetting,
-    lampPower: p.lampPower, Troom: p.Troom, hFan: p.hFan, L: p.L, H: p.H, nx: p.nx, initLevel: p.initLevel,
+    lampPower: p.lampPower, Troom: p.Troom, hWall: p.hWall, hCap: p.hCap, hFan: p.hFan, L: p.L, H: p.H, nx: p.nx, initLevel: p.initLevel,
   });
   sim!.loadState(s);
   hud.grid = sim!.nx + ' × ' + sim!.ny;
