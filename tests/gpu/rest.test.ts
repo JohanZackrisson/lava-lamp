@@ -4,7 +4,7 @@ import { engines, field, maxAbs } from './engines';
 
 describe.each(engines)('$name', ({ make, available }) => {
   it.skipIf(!available)('keeps a level interface at rest', async () => {
-    const sim = await make({ L: 0.5, H: 0.125, nx: 64 });
+    const sim = await make({ L: 0.5, H: 0.125, nx: 64, wallFilm: 0 });   // no film: the level layer meets the glass at 90°
     const F0 = (await field(sim, 'F')).slice();
     for (let k = 0; k < 200; k++) sim.step(0.005);
     expect((await sim.computeStats()).umax).toBeLessThan(2e-6);
@@ -14,7 +14,7 @@ describe.each(engines)('$name', ({ make, available }) => {
 
   it.skipIf(!available)('builds the hydrostatic pressure jump across the interface', async () => {
     // reduced-gravity form: the pressure gradient in each layer is (ρ - ρ0) g with ρ0 the mean
-    const sim = await make({ L: 0.5, H: 0.125, nx: 64 });
+    const sim = await make({ L: 0.5, H: 0.125, nx: 64, wallFilm: 0 });   // no film: the level layer meets the glass at 90°
     for (let k = 0; k < 20; k++) sim.step(0.005);
     const P = await field(sim, 'P'), n = sim.nx, i = n / 2;
     const dPdy = (j: number) => (P[(j + 1) * n + i] - P[j * n + i]) / sim.h;

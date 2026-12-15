@@ -25,6 +25,12 @@ export interface SimParams {
    * the wax off the glass. At 0 the surface meets the wall at 90° and the wax can cling to it.
    */
   wetting: number;
+  /**
+   * The liquid's film on the side glass: wax in the cells touching a side wall is pushed off it
+   * with a pressure wallFilm·σ/h (the Laplace pressure of a feature one cell across), so a thin
+   * layer of liquid stays between the wax and the glass, as in a real lamp. 0 turns it off.
+   */
+  wallFilm: number;
   cfl: number; capf: number; mgCyclesStage1: number; mgCyclesStage2: number;
   preSmooth: number; postSmooth: number; coarseSweeps: number;
   /** WebGPU: the multigrid stops at the first level with at most this many cells (≤ SMALL_SOLVE_CELLS) */
@@ -33,6 +39,8 @@ export interface SimParams {
   /** height of the initial flat interface, as a fraction of the container height */
   initLevel: number;
   initTilt: number; initWaveAmp: number; initWaveMode: number; dropR: number;
+  /** 'drop': centre of the drop as fractions of the width and the height (default the middle) */
+  dropX?: number; dropY?: number;
   /** 'layers': depth of the wax layer under the cap, as a fraction of the height */
   initTop: number;
   // ---- heat
@@ -115,6 +123,7 @@ export const DEFAULTS: SimParams = {
   rho2: 1025, mu2: 1.0e-3,     // water with about 30% propylene glycol
   sigma: 0.010,                // wax–liquid interfacial tension, lowered by surfactant (N/m)
   wetting: 1,                  // the glycol-water liquid wets the glass; the wax does not
+  wallFilm: 0.1,               // enough to lift a drop resting against the glass off it in about 2 s
   g: 9.81,
 
   // heat (docs/PLAN.md, "Properties" and "Heat source at the bottom and cooling at the top")
@@ -428,8 +437,8 @@ export function initialVolumeFraction(p: SimParams, nx: number, ny: number, h: n
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
     let v: number;
     if (p.init === 'drop') {
-      // circular drop of wax, radius dropR, at the centre of the container
-      const R = p.dropR, cx = L / 2, cy = Hs / 2;
+      // circular drop of wax, radius dropR, centred at (dropX·L, dropY·Hs), the middle by default
+      const R = p.dropR, cx = (p.dropX ?? 0.5) * L, cy = (p.dropY ?? 0.5) * Hs;
       let inside = 0;
       for (let a = 0; a < S; a++) for (let b = 0; b < S; b++) {
         const x = (i + (a + 0.5) / S) * h, y = (j + (b + 0.5) / S) * h;

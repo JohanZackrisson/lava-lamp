@@ -6,8 +6,9 @@ import { nextTick, reactive, watch } from 'vue';
 import { DEFAULTS, WebGLSim, WebGPUSim, captureState, crossoverTemperature, waxDensityForCrossover, gridLayout, heatInput, parseSettings, parseState, serializeSettings, serializeState, timeStepLimits, warmEquilibrium, type LampSettings, type Solver, type SimParams, type ViewMode } from './sim';
 import zetaLamp from '../presets/zeta-lamp.json';
 import zetaLampSwapped from '../presets/zeta-lamp-swapped.json';
+import zetaLamp2 from '../presets/zeta-lamp-2.json';
 
-export type PresetName = 'warm' | 'layers' | 'fast' | 'cold' | 'zeta' | 'zetaSwapped' | 'loaded';
+export type PresetName = 'warm' | 'layers' | 'fast' | 'cold' | 'zeta' | 'zetaSwapped' | 'zeta2' | 'loaded';
 
 /**
  * Starting states:
@@ -27,8 +28,8 @@ export type PresetName = 'warm' | 'layers' | 'fast' | 'cold' | 'zeta' | 'zetaSwa
  *         comes back down about once a minute.
  *   cold: a lamp just switched on: everything at room temperature, the wax solid. Warming up
  *         takes an hour or more of simulated time; save a snapshot once it is warm.
- *   zeta, zetaSwapped: settings files in presets/ (Zeta's lamp, and the same with the wax's and
- *         the liquid's expansion swapped so warm wax is lighter, as in a real lamp).
+ *   zeta, zetaSwapped, zeta2: settings files in presets/ (Zeta's lamp, the same with the wax's and
+ *         the liquid's expansion swapped so warm wax is lighter, as in a real lamp, and a second lamp).
  *   loaded: the settings file loaded last.
  */
 export const PRESETS: Record<PresetName, { label: string; settings?: Partial<PresetSettings>; params?: Partial<PresetParams>; file?: LampSettings }> = {
@@ -42,6 +43,7 @@ export const PRESETS: Record<PresetName, { label: string; settings?: Partial<Pre
   cold: { label: 'Cold lamp, just switched on' },
   zeta: { label: "Zeta's lamp", file: parseSettings(zetaLamp) },
   zetaSwapped: { label: "Zeta's lamp, real buoyancy", file: parseSettings(zetaLampSwapped) },
+  zeta2: { label: "Zeta's lamp 2", file: parseSettings(zetaLamp2) },
   loaded: { label: 'Loaded settings file' },
 };
 
@@ -66,7 +68,7 @@ export const settings = reactive({
   /** buoyancy: expansion of the wax and of the liquid (1/K), and the temperature where their
    *  densities cross (°C); the wax density rho1 follows from these */
   beta1: DEFAULTS.beta1, beta2: DEFAULTS.beta2, crossover: crossoverTemperature(DEFAULTS),
-  wetting: DEFAULTS.wetting,
+  wetting: DEFAULTS.wetting, wallFilm: DEFAULTS.wallFilm,
   /** heat: bulb power (W), room temperature (°C), cooling of the side glass and of the cap, and
    *  extra cooling of the cap and the top third (W/m²·K) */
   lampPower: DEFAULTS.lampPower, Troom: DEFAULTS.Troom, hWall: DEFAULTS.hWall, hCap: DEFAULTS.hCap, hFan: DEFAULTS.hFan,
@@ -119,7 +121,7 @@ function liveParams(): Partial<SimParams> {
   return {
     rho1: settings.rho1, mu1: settings.mu1, rho2: settings.rho2, mu2: settings.mu2, sigma: settings.sigma,
     beta1: settings.beta1, beta2: settings.beta2,
-    wetting: settings.wetting, cfl: settings.cfl, capf: settings.capf,
+    wetting: settings.wetting, wallFilm: settings.wallFilm, cfl: settings.cfl, capf: settings.capf,
     lampPower: settings.lampPower, Troom: settings.Troom, hWall: settings.hWall, hCap: settings.hCap, hFan: settings.hFan,
     thermalSpeedup: settings.thermalSpeedup, realConduction: settings.realConduction, k1: settings.k1, k2: settings.k2,
     coolZone: settings.coolZone, coolWhole: settings.coolWhole, heatZone: settings.heatZone,
@@ -178,7 +180,7 @@ export function applyPreset(name: PresetName): void {
 /** The controls' values for a set of parameters (the crossover from the densities). */
 function controlsFor(p: SimParams): Partial<typeof settings> {
   return {
-    rho2: p.rho2, mu1: p.mu1, mu2: p.mu2, sigma: p.sigma, wetting: p.wetting,
+    rho2: p.rho2, mu1: p.mu1, mu2: p.mu2, sigma: p.sigma, wetting: p.wetting, wallFilm: p.wallFilm ?? 0,
     beta1: p.beta1, beta2: p.beta2, crossover: crossoverTemperature(p),
     lampPower: p.lampPower, Troom: p.Troom, hWall: p.hWall, hCap: p.hCap, hFan: p.hFan, L: p.L, H: p.H, nx: p.nx, initLevel: p.initLevel,
     initWaveAmp: p.initWaveAmp ?? 0,
@@ -202,7 +204,7 @@ function useSettings(file: LampSettings, preset: PresetName): void {
 watch(() => [settings.crossover, settings.beta1, settings.beta2, settings.rho2], () => {
   settings.rho1 = waxDensityForCrossover({ ...DEFAULTS, ...settings }, settings.crossover);
 }, { flush: 'sync' });
-watch(() => [settings.beta1, settings.beta2, settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.wetting, settings.cfl, settings.capf,
+watch(() => [settings.beta1, settings.beta2, settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.wetting, settings.wallFilm, settings.cfl, settings.capf,
   settings.lampPower, settings.Troom, settings.hWall, settings.hCap, settings.hFan, settings.thermalSpeedup, settings.realConduction, settings.k1, settings.k2, settings.coolZone, settings.coolWhole, settings.heatZone], applyLive);
 // the heated and cooled zones may not overlap: the one moved last pushes the other back
 watch(() => settings.heatZone, v => { if (v + settings.coolZone > 0.95) settings.coolZone = Math.max(0.05, 0.95 - v); }, { flush: 'sync' });

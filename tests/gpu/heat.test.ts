@@ -73,7 +73,7 @@ describe.each(engines)('$name', ({ make, available }) => {
 });
 
 it.skipIf(!engines.every(e => e.available))('WebGL2 and WebGPU give the same temperature field', async () => {
-  const opts = { ...DEFAULTS, nx: 32, rho1: 1022, Tinit: 50, Troom: 50, initWaveAmp: -0.002, initWaveMode: 2, lampPower: 200 };
+  const opts = { ...DEFAULTS, nx: 32, rho1: 1022, Tinit: 50, Troom: 50, initWaveAmp: -0.002, initWaveMode: 2, lampPower: 200, wallFilm: 0 };
   const [gl, gpu] = await Promise.all(engines.map(e => e.make(opts)));
   for (let k = 0; k < 300; k++) { gl.step(0.01); gpu.step(0.01); }
   const a = await field(gl, 'T'), b = await field(gpu, 'T');

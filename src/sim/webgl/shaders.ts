@@ -341,6 +341,7 @@ uniform sampler2D tU, tV, tUbase, tVbase, tF, tK, tP, tT;
 uniform float wOld, wNew, dt, dtProj, advect;
 uniform float rho1, rho2, mu1, mu2, sigma;
 uniform float b1, b2, Tref, d1, d2;   // expansion coefficients, their reference temperature, rho1 - rho0, rho2 - rho0
+uniform float wallFilm;
 ` + WAX + `
 uniform vec2 gEff;            // gravity, in container coordinates
 uniform float omega, alpha;   // rotation rate and acceleration (0: the container stands still)
@@ -386,6 +387,9 @@ void main(){
   float visc = ((txr-txl) + (tauxy(i,j+1)-tauxy(i,j)))/(h*rho);
   float kf = faceCurvature(texelFetch(tK,ivec2(i-1,j),0), texelFetch(tK,ivec2(i,j),0));
   float tension = sigmaAt(0.5*(Tl+Tr))*kf*(Fr-Fl)/(h*rho);
+  // the liquid film on the side glass: wax in a wall cell is pushed off the wall (wallFilm·σ/h, over h)
+  if (i == 1) tension += wallFilm*sigmaAt(Tl)*clamp(Fl,0.0,1.0)/(h*h*rho);
+  if (i == N.x-1) tension -= wallFilm*sigmaAt(Tr)*clamp(Fr,0.0,1.0)/(h*h*rho);
   float D = dt*0.5*(drag(Fl,Tl)+drag(Fr,Tr));   // implicit drag on solid wax: u/(1 + dt·D/ρ)
   vec2 r = vec2(float(i)*h, (float(j)+0.5)*h) - pivot;
   // reduced gravity + Euler + centrifugal + Coriolis

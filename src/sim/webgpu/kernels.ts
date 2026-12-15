@@ -33,7 +33,7 @@ struct Params {               // rewritten before every step
   dev: vec4f,                 // rho1 - rho0, rho2 - rho0 (densities at Tref minus the reference density), -, -
   wax: vec4f,                 // Tsolid, Tliquid, rho1·latent (J/m³), mushC
   wax2: vec4f,                // mushEps, Tmu, muSlope1, muSlope2
-  wax3: vec4f,                // sigmaSlope, -, -, -
+  wax3: vec4f,                // sigmaSlope, wallFilm, -, -
 };
 struct Level { nx: i32, ny: i32, coarseNx: i32, coarseNy: i32, h: f32, _pad: f32, sorOmega: f32, _pad2: f32 };
 struct Reduce { nx: i32, ny: i32, inNx: i32, inNy: i32 };
@@ -410,7 +410,10 @@ const MOMENTUM_U = `
   let txr = 2.0 * muCell(i, j) * (Ug(i+1, j) - u0) / h; let txl = 2.0 * muCell(i-1, j) * (u0 - Ug(i-1, j)) / h;
   let visc = ((txr - txl) + (tauxy(i, j+1) - tauxy(i, j))) / (h * rho);
   let kf = faceCurvature(K[(i-1) + j * nx], K[i + j * nx]);
-  let tension = sigmaAt(0.5 * (Tl + Tr)) * kf * (Fr - Fl) / (h * rho);
+  var tension = sigmaAt(0.5 * (Tl + Tr)) * kf * (Fr - Fl) / (h * rho);
+  // the liquid film on the side glass (see the WebGL kernel)
+  if (i == 1) { tension += params.wax3.y * sigmaAt(Tl) * clamp(Fl, 0.0, 1.0) / (h * h * rho); }
+  if (i == nx - 1) { tension -= params.wax3.y * sigmaAt(Tr) * clamp(Fr, 0.0, 1.0) / (h * h * rho); }
   let D = dt * 0.5 * (drag(Fl, Tl) + drag(Fr, Tr));
   let r = vec2f(f32(i) * h, (f32(j) + 0.5) * h) - grid.pivot;
   let body = 0.5 * (densityDev(Fl, Tl) + densityDev(Fr, Tr)) / rho * S.gEff.x + S.alpha * r.y + S.omega * S.omega * r.x + 2.0 * S.omega * vbar;

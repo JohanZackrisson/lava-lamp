@@ -140,7 +140,7 @@ export class WebGLSim implements Solver {
       rho1: p.rho1, rho2: p.rho2, mu1: p.mu1, mu2: p.mu2, sigma: p.sigma,
       b1: p.beta1, b2: p.beta2, Tref: p.Tref, d1: p.rho1 - rho0, d2: p.rho2 - rho0,
       Tsolid: p.Tsolid, Tliquid: p.Tliquid, mushC: p.mushC, mushEps: p.mushEps, Tmu: p.Tmu,
-      ms1: p.muSlope1, ms2: p.muSlope2, sigSlope: p.sigmaSlope,
+      ms1: p.muSlope1, ms2: p.muSlope2, sigSlope: p.sigmaSlope, wallFilm: p.wallFilm ?? 0,
     };
   }
   /** Uniforms of the heat kernels (the HEAT block in shaders.ts). */

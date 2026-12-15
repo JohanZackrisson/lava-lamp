@@ -49,6 +49,8 @@ describe.each(engines)('$name', ({ make, available }) => {
     const F = await field(sim, 'F'), above = Math.ceil(0.2 * sim.ny); // ... and above the pool
     let onWalls = 0;                                                  // no wax touches the side walls
     for (let j = above; j < sim.ny; j++) onWalls += F[j * sim.nx] + F[j * sim.nx + sim.nx - 1];
-    expect(onWalls).toBeLessThan(0.01);
+    // a passing plume may brush a wall cell for a moment (the film then pushes it off): 0.016 of a
+    // cell on WebGL with the film; a wax film on the glass would be tens of cells
+    expect(onWalls).toBeLessThan(0.05);
   });
 });

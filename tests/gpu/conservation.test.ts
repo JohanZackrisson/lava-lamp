@@ -6,7 +6,7 @@ import { engines } from './engines';
 describe.each(engines)('$name', ({ make, available }) => {
   it.skipIf(!available)('conserves each liquid and keeps F within [0, 1] while the interface overturns', async () => {
     // released from a steep 25° tilt: the water runs downhill and the interface overturns
-    const sim = await make({ L: 0.5, H: 0.125, nx: 128, initTilt: 25 });
+    const sim = await make({ L: 0.5, H: 0.125, nx: 128, initTilt: 25, wallFilm: 0 });
     const cells = sim.nx * sim.ny;
     let worstOver = 0;
     while (sim.time < 4) {

@@ -115,9 +115,11 @@ function copyProfile() {
       <RangeControl v-model="liquidViscosity" label="Viscosity" :min="0.5" :max="10" :step="0.1" :format="v => v.toFixed(1) + ' mPa·s'" />
       <RangeControl v-model="settings.sigma" label="Interfacial tension" :min="0" :max="0.05" :step="0.001" :format="v => v.toFixed(3) + ' N/m'" />
       <RangeControl v-model="settings.wetting" label="Liquid wets the glass" :min="0" :max="1" :step="0.05" :format="v => (v * 100).toFixed(0) + '%'" />
+      <RangeControl v-model="settings.wallFilm" label="Liquid film on the glass" :min="0" :max="0.5" :step="0.01" :format="v => v.toFixed(2) + ' σ/h'" />
       <p class="note">
-        At 100% the wax never wets the glass and surface tension pulls it off the walls, as in a
-        real lamp. At 0% the wax can cling to the glass.
+        The liquid's film on the glass pushes wax touching a side wall off it, so a thin layer of
+        liquid stays between them, as in a real lamp; at 0 wax resting against the glass stays
+        there. "Wets the glass" sets the contact angle the surface tension sees at the walls.
       </p>
     </fieldset>
 

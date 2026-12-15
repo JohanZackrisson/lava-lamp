@@ -8,7 +8,7 @@ export const SETTINGS_VERSION = 1;
 export interface LampSettings { name: string; notes?: string; params: Partial<SimParams> }
 
 // parameters a file may set: everything in DEFAULTS, and the wax's own starting temperature
-const OPTIONAL: (keyof SimParams)[] = ['TinitWax'];
+const OPTIONAL: (keyof SimParams)[] = ['TinitWax', 'dropX', 'dropY'];
 const known = (key: string): key is keyof SimParams => key in DEFAULTS || (OPTIONAL as string[]).includes(key);
 
 /** The parameters as a settings file (keys with no value are left out). */

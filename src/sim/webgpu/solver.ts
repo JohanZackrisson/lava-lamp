@@ -301,7 +301,7 @@ export class WebGPUSim implements Solver {
     a.set([p.rho1 - rho0, p.rho2 - rho0, 0, 0], 44);
     a.set([p.Tsolid, p.Tliquid, th.latV, p.mushC], 48);
     a.set([p.mushEps, p.Tmu, p.muSlope1, p.muSlope2], 52);
-    a.set([p.sigmaSlope, 0, 0, 0], 56);
+    a.set([p.sigmaSlope, p.wallFilm ?? 0, 0, 0], 56);
     this.dev.queue.writeBuffer(this.paramsUniform, 0, a);
   }
 
