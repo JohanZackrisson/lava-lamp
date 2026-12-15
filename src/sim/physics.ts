@@ -14,7 +14,7 @@
 //   - Grid: nx × ny square cells of size h. MAC staggering: F and pressure at cell centres,
 //     u on vertical faces ((nx+1) × ny values), v on horizontal faces (nx × (ny+1) values).
 
-export type InitialInterface = 'flat' | 'drop';
+export type InitialInterface = 'flat' | 'drop' | 'layers';
 
 export interface SimParams {
   L: number; H: number; nx: number;
@@ -33,6 +33,8 @@ export interface SimParams {
   /** height of the initial flat interface, as a fraction of the container height */
   initLevel: number;
   initTilt: number; initWaveAmp: number; initWaveMode: number; dropR: number;
+  /** 'layers': depth of the wax layer under the cap, as a fraction of the height */
+  initTop: number;
   // ---- heat
   /** room temperature, and the temperature everything starts at (°C) */
   Troom: number; Tinit: number;
@@ -123,8 +125,8 @@ export const DEFAULTS: SimParams = {
   coarseCells: 576,            // WebGPU: size of the coarsest level, solved in one workgroup
 
   // initial interface: 'flat' at initLevel of the height (optionally tilted by initTilt degrees,
-  // or a cosine wave), or 'drop'
-  init: 'flat', initLevel: 0.15, initTilt: 0, initWaveAmp: 0, initWaveMode: 1, dropR: 0.01,
+  // or a cosine wave), 'drop', or 'layers': the 'flat' pool plus a wax layer initTop deep under the cap
+  init: 'flat', initLevel: 0.15, initTilt: 0, initWaveAmp: 0, initWaveMode: 1, dropR: 0.01, initTop: 0.05,
 };
 
 // The coarsest multigrid level is solved inside a single shader when it has at most this many cells.
@@ -377,6 +379,8 @@ export function initialVolumeFraction(p: SimParams, nx: number, ny: number, h: n
       const c = (y0 - j * h + slope * (i * h - L / 2)) / h;
       v = fractionBelowLine(slope, c);
     }
+    // 'layers': a second, flat wax layer filling y > (1 - initTop)·Hs, under the cap
+    if (p.init === 'layers') v = Math.min(1, v + Math.min(1, Math.max(0, ((j + 1) * h - (1 - (p.initTop ?? 0.05)) * Hs) / h)));
     F[j * nx + i] = v;
   }
   return F;

@@ -5,7 +5,7 @@
 import { nextTick, reactive, watch } from 'vue';
 import { DEFAULTS, WebGLSim, WebGPUSim, captureState, gridLayout, heatInput, parseState, serializeState, timeStepLimits, warmEquilibrium, type Solver, type SimParams, type ViewMode } from './sim';
 
-export type PresetName = 'warm' | 'cold';
+export type PresetName = 'warm' | 'layers' | 'cold';
 
 /**
  * Starting states:
@@ -13,11 +13,15 @@ export type PresetName = 'warm' | 'cold';
  *         heat balances the losses to the room (warmEquilibrium), the wax molten and lighter than
  *         the liquid, so it lifts off at once. With strong cooling that temperature can fall below
  *         the crossover (about 50 °C), and then the wax stays down.
+ *   layers: as warm, with a second wax layer under the cap, so the bulb's heating and the cap's
+ *         cooling act on wax from the start: the bottom wax rises, and the top layer sinks once
+ *         the cap has cooled it below the crossover. A small ripple on the pool breaks the symmetry.
  *   cold: a lamp just switched on: everything at room temperature, the wax solid. Warming up
  *         takes an hour or more of simulated time; save a snapshot once it is warm.
  */
 export const PRESETS: Record<PresetName, { label: string }> = {
   warm: { label: 'Warmed-up lamp' },
+  layers: { label: 'Wax at top and bottom' },
   cold: { label: 'Cold lamp, just switched on' },
 };
 
@@ -78,7 +82,8 @@ function allParams(): Partial<SimParams> {
   return {
     ...liveParams(), ...(coarse > 0 ? { coarseCells: coarse } : {}), L: settings.L, H: settings.H, nx: settings.nx,
     ...startTemperatures(),
-    init: 'flat', initLevel: settings.initLevel, initTilt: 0, initWaveAmp: settings.initWaveAmp, initWaveMode: 2,   // -cos(2πx/L): one crest, in the middle
+    init: settings.preset === 'layers' ? 'layers' : 'flat', initLevel: settings.initLevel, initTilt: 0,
+    initWaveAmp: settings.preset === 'layers' && !settings.initWaveAmp ? -0.001 : settings.initWaveAmp, initWaveMode: 2,   // -cos(2πx/L): one crest, in the middle
   };
 }
 

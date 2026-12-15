@@ -76,6 +76,15 @@ describe('initialVolumeFraction', () => {
     expect(sum(F) * g.h * g.h / (Math.PI * R * R)).toBeCloseTo(1, 3);
   });
 
+  it('adds a wax layer under the cap for two layers', () => {
+    const flat = setup({ initLevel: 0.15 }), { g, F } = setup({ init: 'layers', initLevel: 0.15, initTop: 0.05 });
+    expect(sum(F) / (g.nx * g.ny)).toBeCloseTo(0.2, 5);                        // 15% at the bottom, 5% at the top
+    expect(sum(F) - sum(flat.F)).toBeCloseTo(0.05 * g.nx * g.ny, 3);
+    expect(F[F.length - 1]).toBeCloseTo(Math.min(1, 0.05 * g.ny), 5);           // top-right cell: wax
+    expect(F[Math.floor(g.ny / 2) * g.nx]).toBe(0);                             // halfway up: liquid
+    for (const v of F) { expect(v).toBeGreaterThanOrEqual(0); expect(v).toBeLessThanOrEqual(1); }
+  });
+
   it('stays within [0, 1]', () => {
     const { F } = setup({ initTilt: 5 });
     for (const v of F) { expect(v).toBeGreaterThanOrEqual(0); expect(v).toBeLessThanOrEqual(1); }

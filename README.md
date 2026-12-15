@@ -31,7 +31,9 @@ Milestones 1, 3 and 4 of 6 (see the build plan in docs/PLAN.md) are done:
   tension falls. The bulb's heat now comes in through the whole base: the bottom and the bottom
   tenth of the side walls. A *warmed-up* start puts both liquids where the bulb's heat
   balances the losses (about 56 °C), so the molten wax is lighter and lifts off at once, and
-  snapshots (remembered in the browser or saved to a file) let a run carry on later. Still to come: the coil, and blobs that bounce.
+  snapshots (remembered in the browser or saved to a file) let a run carry on later. A *wax at
+  top and bottom* start adds a wax layer under the cap, so the bulb's heating and the cap's
+  cooling act at once: the pool rises and the top layer sinks as it cools below 50 °C. Still to come: the coil, and blobs that bounce.
 
 Milestone 2, the lamp-shaped bottle, is parked: the first attempt (cells outside the glass made
 solid, a staircase wall) lets a flow start along the stepped walls in liquid that should stay
