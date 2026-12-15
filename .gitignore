@@ -5,3 +5,5 @@ dist/
 experiments/out/
 test-results/
 coverage/
+_to_delete/
+.bench/

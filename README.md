@@ -5,11 +5,93 @@ tapered bottle, heated by a bulb at the bottom and cooled by room air at the top
 browser on the GPU (WebGPU, with WebGL2 as a fallback), and builds on the two-liquid solver from
 [liquid-sim](https://github.com/JohanZackrisson/liquid-sim).
 
-Status: planning. No code yet.
-
 - [docs/PLAN.md](docs/PLAN.md): the plan. It covers the physics, the real fluids and additives,
   the 2D model, the container shape, heating and cooling, material properties, milestones and tests.
 
-Priorities: physical realism first. Rendering stays plain flat colours with a temperature overlay
-until the simulation behaves like a real lamp.
-# lava-lamp
+Priorities: physical realism first. Rendering stays plain flat colours until the simulation
+behaves like a real lamp.
+
+## Status
+
+Milestone 1 of 6 (see the build plan in docs/PLAN.md) is done: liquid-sim's solver, without the
+tank motion, phone tilt and ray-traced look, with the liquids renamed to wax (liquid 1, `F` is
+the wax fraction) and glycol-water (liquid 2), in a plain rectangular container 10 cm wide and
+30 cm tall. There is no temperature yet, so the wax density is fixed: cold wax rests at the
+bottom, and wax made lighter than the liquid breaks out of the pool and rises in plumes.
+
+Next: milestone 2, the lamp-shaped bottle cut into the grid.
+
+## Getting started
+
+```
+npm install
+npm run dev        # development server with hot reload, at http://localhost:5173
+npm run build      # type-check, then write the self-contained page dist/index.html
+npm run preview    # serve the built page
+npm run typecheck  # type-check only
+```
+
+Add `#webgl` to the address to force the WebGL2 engine.
+
+## Project layout
+
+```
+index.html                  page shell (Vite entry)
+src/
+  main.ts                   creates the Vue app
+  App.vue                   page layout
+  style.css                 page styles
+  controller.ts             runs the simulation for the page: engine choice, main loop,
+                            settings → solver, statistics for the read-outs, profiling
+  composables/
+    useFullScreen.ts        full screen, with a fill-the-window fallback for iPhone Safari
+  components/               canvas and read-outs, controls, info cards
+  sim/                      the solver, independent of Vue
+    physics.ts              parameters (lamp defaults), body force, time-step limit, grid,
+                            initial wax pool, theory
+    types.ts                the Solver interface both engines implement
+    webgl/                  WebGLSim: GLSL kernels, one time step, multigrid, drawing
+    webgpu/                 WebGPUSim: the same solver on compute shaders
+tests/
+  shared/reference.ts       liquid-sim's water and oil, used by the solver tests
+  unit/                     tests of the physics helpers (Node)
+  gpu/                      tests of both solvers (headless Chrome)
+```
+
+## The method
+
+Two-phase incompressible Navier–Stokes on a staggered (MAC) grid, as in liquid-sim:
+geometric volume-of-fluid with PLIC reconstruction and Weymouth–Yue conservative advection
+(each liquid's volume is conserved to round-off), height-function surface tension with
+balanced-force CSF, SSP-RK2 with 3rd-order upwind advection and variable viscosity, and a
+variable-density pressure projection by geometric multigrid. The header comment of
+`src/sim/webgl/solver.ts` describes one time step in detail. Units are SI.
+
+The rotation terms of liquid-sim's moving tank are still in the kernels, always zero here; they
+go when the solver is reworked for heat transport (milestone 3).
+
+## Tests
+
+```
+npm test              # everything
+npm run test:unit     # physics helpers only, in Node
+npm run test:gpu      # both solvers in headless Chrome
+```
+
+The GPU tests run every check on both engines (WebGL2 and WebGPU) in your installed Google
+Chrome through Playwright, on SwiftShader (Chrome's CPU implementation), so they give the same
+results on every machine. Set `HARDWARE_GPU=1` to run them on the graphics card instead.
+
+| File | What it checks |
+|---|---|
+| `tests/unit/physics.test.ts` | PLIC cut volumes, initial interface and wax pool, grid and multigrid layout, body force, time-step limit, step splitting, two-layer wave theory, lamp defaults |
+| `tests/gpu/conservation.test.ts` | each liquid's volume is conserved (drift < 1e-5) and F stays in [0, 1] while the interface overturns |
+| `tests/gpu/rest.test.ts` | a level interface stays at rest, with the right hydrostatic pressure gradient in each layer |
+| `tests/gpu/surface-tension.test.ts` | a static drop has the Laplace pressure jump σ/R (within 1.5%), and spurious currents stay below 5e-5 m/s |
+| `tests/gpu/interfacial-wave.test.ts` | a standing wave oscillates within 3% of linear theory and decays slowly |
+| `tests/gpu/engines-agree.test.ts` | WebGL2 and WebGPU give the same fields (pressure up to a constant) after 300 steps |
+| `tests/gpu/solver.test.ts` | reset, changing the grid, changing parameters while running, the CFL time-step limit |
+| `tests/gpu/lamp.test.ts` | with the lamp's liquids: cold wax rests at the bottom; wax lighter than the liquid rises out of the pool |
+
+The solver tests keep liquid-sim's water and oil (`tests/shared/reference.ts`), so the reused
+solver is checked against the same known answers it was validated with.

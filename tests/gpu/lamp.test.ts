@@ -1,0 +1,44 @@
+// The lava lamp's own liquids (DEFAULTS): cold wax rests at the bottom, and wax made lighter than
+// the liquid (as warm wax is) breaks out of the pool and rises.
+import { describe, expect, it } from 'vitest';
+import { DEFAULTS } from '../../src/sim';
+import { engines, field } from './engines';
+
+const lamp = { ...DEFAULTS, nx: 64 };
+
+/** Height of the highest cell that is mostly wax (m). */
+async function waxTop(sim: Awaited<ReturnType<(typeof engines)[number]['make']>>): Promise<number> {
+  const F = await field(sim, 'F');
+  let top = 0;
+  for (let j = 0; j < sim.ny; j++) for (let i = 0; i < sim.nx; i++) if (F[j * sim.nx + i] > 0.5) top = Math.max(top, (j + 1) * sim.h);
+  return top;
+}
+
+/** Height of the wax's centre of mass (m). */
+async function waxHeight(sim: Awaited<ReturnType<(typeof engines)[number]['make']>>): Promise<number> {
+  const F = await field(sim, 'F');
+  let m = 0, my = 0;
+  for (let j = 0; j < sim.ny; j++) for (let i = 0; i < sim.nx; i++) { const f = F[j * sim.nx + i]; m += f; my += f * (j + 0.5) * sim.h; }
+  return my / m;
+}
+
+describe.each(engines)('$name', ({ make, available }) => {
+  it.skipIf(!available)('keeps cold wax at rest at the bottom', async () => {
+    const sim = await make(lamp);
+    const y0 = await waxHeight(sim);
+    sim.advance(2, 1000);
+    expect((await sim.computeStats()).umax).toBeLessThan(1e-4);
+    expect(Math.abs(await waxHeight(sim) - y0)).toBeLessThan(1e-5);
+  });
+
+  it.skipIf(!available)('lets wax lighter than the liquid rise out of the pool', async () => {
+    const sim = await make({ ...lamp, rho1: 1022, initWaveAmp: 0.002, initWaveMode: 3 });
+    // the ripple grows for about 10 s (Rayleigh–Taylor, slowed by the wax's viscosity), then
+    // plumes break out of the 4.5 cm pool
+    const top0 = await waxTop(sim);
+    sim.advance(14, 4000);
+    const s = await sim.computeStats();
+    expect(Math.abs(s.vol1 - s.vol0) / s.vol0).toBeLessThan(1e-5);   // wax volume conserved
+    expect(await waxTop(sim)).toBeGreaterThan(top0 + 0.025);          // plumes 2.5 cm above the pool
+  });
+});

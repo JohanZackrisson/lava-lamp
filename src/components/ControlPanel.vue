@@ -1,0 +1,101 @@
+<script setup lang="ts">
+// All controls in the side panel. They edit `settings`; the controller applies the changes.
+import { computed, ref } from 'vue';
+import { PRESETS, applyPreset, hud, restart, runProfile, settings, toggleEngine, usingWebGLOnly, type PresetName } from '../controller';
+import type { ViewMode } from '../sim';
+import RangeControl from './RangeControl.vue';
+import SegmentedControl from './SegmentedControl.vue';
+
+const presets = Object.entries(PRESETS) as [PresetName, (typeof PRESETS)[PresetName]][];
+const views: { value: ViewMode; label: string }[] = [
+  { value: 0, label: 'Liquids' }, { value: 1, label: 'Vorticity' }, { value: 2, label: 'Speed' },
+];
+const resolutions = [
+  { value: 64, label: 'Fast (64 cells across)' },
+  { value: 128, label: 'Detailed (128)' },
+  { value: 192, label: 'Fine (192)' },
+  { value: 256, label: 'Very fine (256, needs a strong GPU)' },
+];
+
+// viscosities are shown and set in mPa·s
+const waxViscosity = computed({ get: () => settings.mu1 * 1000, set: v => { settings.mu1 = v / 1000; } });
+const liquidViscosity = computed({ get: () => settings.mu2 * 1000, set: v => { settings.mu2 = v / 1000; } });
+const densityGap = computed(() => settings.rho1 - settings.rho2);
+
+const copied = ref(false);
+function copyProfile() {
+  navigator.clipboard.writeText(hud.profile).then(() => { copied.value = true; }, () => {});
+}
+</script>
+
+<template>
+  <aside>
+    <div class="row">
+      <button id="play" :aria-pressed="settings.running" @click="settings.running = !settings.running">
+        {{ settings.running ? 'Pause' : 'Play' }}
+      </button>
+      <button @click="restart">Reset</button>
+    </div>
+    <label>Start
+      <select :value="settings.preset" style="grid-column:1/-1" @change="applyPreset(($event.target as HTMLSelectElement).value as PresetName)">
+        <option v-for="[name, p] in presets" :key="name" :value="name">{{ p.label }}</option>
+      </select>
+    </label>
+
+    <fieldset>
+      <legend>Wax</legend>
+      <RangeControl v-model="settings.rho1" label="Density" :min="1015" :max="1035" :step="0.5" :format="v => v.toFixed(1) + ' kg/m³'" />
+      <RangeControl v-model="waxViscosity" label="Viscosity" :min="5" :max="500" :step="5" :format="v => v.toFixed(0) + ' mPa·s'" />
+      <RangeControl v-model="settings.initLevel" label="Amount (resets)" :min="0.05" :max="0.4" :step="0.01" :format="v => (v * 100).toFixed(0) + '% of height'" lazy />
+      <p class="note">
+        Wax is <b>{{ Math.abs(densityGap).toFixed(1) }} kg/m³ {{ densityGap >= 0 ? 'heavier' : 'lighter' }}</b>
+        than the liquid. Until heat is simulated, this fixed gap stands in for the wax's temperature.
+      </p>
+    </fieldset>
+
+    <fieldset>
+      <legend>Liquid (water with glycol)</legend>
+      <RangeControl v-model="settings.rho2" label="Density" :min="1000" :max="1050" :step="0.5" :format="v => v.toFixed(1) + ' kg/m³'" />
+      <RangeControl v-model="liquidViscosity" label="Viscosity" :min="0.5" :max="10" :step="0.1" :format="v => v.toFixed(1) + ' mPa·s'" />
+      <RangeControl v-model="settings.sigma" label="Interfacial tension" :min="0" :max="0.05" :step="0.001" :format="v => v.toFixed(3) + ' N/m'" />
+    </fieldset>
+
+    <fieldset>
+      <legend>Container (resets)</legend>
+      <RangeControl v-model="settings.L" label="Width" :min="0.05" :max="0.2" :step="0.005" :format="v => (v * 100).toFixed(1) + ' cm'" lazy />
+      <RangeControl v-model="settings.H" label="Height" :min="0.1" :max="0.5" :step="0.01" :format="v => (v * 100).toFixed(0) + ' cm'" lazy />
+      <label>Resolution
+        <select v-model.number="settings.nx" style="grid-column:1/-1">
+          <option v-for="r in resolutions" :key="r.value" :value="r.value">{{ r.label }}</option>
+        </select>
+      </label>
+    </fieldset>
+
+    <fieldset>
+      <legend>View</legend>
+      <SegmentedControl v-model="settings.view" :options="views" label="View" />
+      <RangeControl v-model="settings.speed" label="Playback speed" :min="0.25" :max="8" :step="0.25" :format="v => v + '×'" />
+    </fieldset>
+
+    <fieldset>
+      <legend>Time step</legend>
+      <RangeControl v-model="settings.cfl" label="CFL number" :min="0.1" :max="0.8" :step="0.05" :format="v => v.toFixed(2)" />
+      <RangeControl v-model="settings.capf" label="Capillary limit" :min="0.5" :max="2" :step="0.05" :format="v => v.toFixed(2) + '×'" />
+      <p class="note">
+        Larger values take longer steps. The interface scheme is designed for CFL up to 0.5;
+        1.41× on the capillary limit matches Basilisk.
+      </p>
+      <button @click="settings.cfl = 0.5; settings.capf = 1.41">Default (0.5, 1.41×)</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Performance</legend>
+      <button @click="runProfile">{{ hud.profiling ? 'Profiling…' : 'Profile GPU' }}</button>
+      <button @click="toggleEngine">{{ usingWebGLOnly() ? 'Use WebGPU engine' : 'Use WebGL2 engine' }}</button>
+      <template v-if="hud.profile">
+        <pre class="note profile">{{ hud.profile }}</pre>
+        <button @click="copyProfile">{{ copied ? 'Copied' : 'Copy profile' }}</button>
+      </template>
+    </fieldset>
+  </aside>
+</template>

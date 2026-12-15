@@ -1,0 +1,212 @@
+// Engine-independent physics and setup shared by the WebGL2 and WebGPU solvers:
+// default parameters, the body force, the time-step limit, grid layout and the initial interface.
+//
+// Conventions used everywhere in this project
+//   - Liquid 1 is the wax (denser than the liquid when cold, so it starts as the lower layer);
+//     liquid 2 is the glycol-water liquid around it.
+//   - F is the volume fraction of wax in a cell: 1 = all wax, 0 = all liquid.
+//   - The container stands still: gravity is the only body force.
+//   - Grid: nx × ny square cells of size h. MAC staggering: F and pressure at cell centres,
+//     u on vertical faces ((nx+1) × ny values), v on horizontal faces (nx × (ny+1) values).
+
+export type InitialInterface = 'flat' | 'drop';
+
+export interface SimParams {
+  L: number; H: number; nx: number;
+  rho1: number; mu1: number; rho2: number; mu2: number; sigma: number; g: number;
+  cfl: number; capf: number; mgCyclesStage1: number; mgCyclesStage2: number;
+  preSmooth: number; postSmooth: number; coarseSweeps: number;
+  /** WebGPU: the multigrid stops at the first level with at most this many cells (≤ SMALL_SOLVE_CELLS) */
+  coarseCells: number;
+  init: InitialInterface;
+  /** height of the initial flat interface, as a fraction of the container height */
+  initLevel: number;
+  initTilt: number; initWaveAmp: number; initWaveMode: number; dropR: number;
+  /** debugging: keep the interface fixed */
+  freezeF?: boolean;
+  /** debugging: switch off momentum advection */
+  noAdvection?: boolean;
+}
+
+export const DEFAULTS: SimParams = {
+  // container (m): width L, height H, and grid resolution (cells across the width)
+  L: 0.1, H: 0.3, nx: 128,
+
+  // liquids (SI units), cold starting values from docs/PLAN.md (temperature comes in milestone 3)
+  rho1: 1028.5, mu1: 0.05,     // wax blend at 20 °C (density solved so it crosses the liquid's at 50 °C)
+  rho2: 1025, mu2: 1.0e-3,     // water with about 30% propylene glycol
+  sigma: 0.010,                // wax–liquid interfacial tension, lowered by surfactant (N/m)
+  g: 9.81,
+
+  // numerics
+  cfl: 0.5,                    // advective Courant number (the interface advection needs ≤ 0.5)
+  capf: 1.41,                  // factor on the capillary time-step limit (1.41: Basilisk's limit)
+  mgCyclesStage1: 1,           // multigrid V-cycles in the first Runge–Kutta stage
+  mgCyclesStage2: 2,           // ... and in the second (final) one
+  preSmooth: 2, postSmooth: 2, // red-black Gauss–Seidel sweeps before / after coarse correction
+  coarseSweeps: 12,            // only used if the coarsest level is too big for the direct solve
+  coarseCells: 576,            // WebGPU: size of the coarsest level, solved in one workgroup
+
+  // initial interface: 'flat' at initLevel of the height (optionally tilted by initTilt degrees,
+  // or a cosine wave), or 'drop'
+  init: 'flat', initLevel: 0.15, initTilt: 0, initWaveAmp: 0, initWaveMode: 1, dropR: 0.01,
+};
+
+// The coarsest multigrid level is solved inside a single shader when it has at most this many cells.
+export const DIRECT_SOLVE_CELLS = 64;
+// The WebGPU solver instead stops at the first level with at most p.coarseCells cells and solves
+// it with red-black SOR in one workgroup (shared memory), in a single dispatch, saving the passes
+// of the levels below. The solve runs on one group of GPU cores, so it must stay small: 2,304
+// cells cost about 1 ms on an Apple GPU. This is the largest size the shared memory holds.
+export const SMALL_SOLVE_CELLS = 2304;
+
+// ---------- grid ----------
+
+// Cell counts are rounded so that the grid halves cleanly for several multigrid levels.
+export interface GridLayout { nx: number; ny: number; h: number; Hs: number }
+export interface LevelSize { w: number; h: number; hl: number }
+
+export function gridLayout(p: SimParams): GridLayout {
+  const nx = Math.max(16, Math.round(p.nx / 16) * 16);
+  const h = p.L / nx;
+  const ny = Math.max(8, Math.round(p.H / h / 8) * 8);
+  return { nx, ny, h, Hs: ny * h }; // Hs: container height actually simulated (a whole number of cells)
+}
+
+// Multigrid hierarchy: halve the grid until it is odd-sized or small enough for the direct solve.
+export function multigridLevels(nx: number, ny: number, h: number, coarsest = DIRECT_SOLVE_CELLS): LevelSize[] {
+  const levels: LevelSize[] = [];
+  let w = nx, hh = ny, hl = h;
+  for (;;) {
+    levels.push({ w, h: hh, hl });
+    if (w % 2 || hh % 2 || w * hh <= coarsest || hh <= 1) break;
+    w /= 2; hh /= 2; hl *= 2;
+  }
+  return levels;
+}
+
+// Over-relaxation factor used by the direct solve of the coarsest level.
+export const sorOmega = (w: number, h: number): number => 2 / (1 + Math.sin(Math.PI / Math.max(w, h)));
+
+// Sizes of the 4:1 reduction chain that sums the statistics down to a single value.
+export function reductionChain(nx: number, ny: number): { w: number; h: number }[] {
+  const sizes = [{ w: nx, h: ny }];
+  let w = nx, h = ny;
+  while (w > 1 || h > 1) { w = Math.ceil(w / 4); h = Math.ceil(h / 4); sizes.push({ w, h }); }
+  return sizes;
+}
+
+// ---------- time step ----------
+
+// Largest stable time step: the smallest of the capillary-wave limit (Brackbill et al.),
+// the explicit-viscosity limit and the advective CFL limit.
+export function stableTimeStep(p: SimParams, h: number, umax: number): number {
+  const l = timeStepLimits(p, h, umax);
+  return Math.min(l.capillary, l.viscous, l.advective);
+}
+
+/**
+ * The three limits on the time step (s): the shortest capillary wave (√(ρ̄h³/2πσ), times p.capf;
+ * Basilisk uses √(ρ̄h³/πσ), i.e. capf = √2), explicit viscosity, and the advective CFL condition
+ * (p.cfl·h/umax; the interface advection is designed for CFL ≤ 0.5).
+ */
+export function timeStepLimits(p: SimParams, h: number, umax: number): { capillary: number; viscous: number; advective: number } {
+  const capillary = Math.sqrt((p.rho1 + p.rho2) * 0.5 * h ** 3 / (2 * Math.PI * Math.max(p.sigma, 1e-12))) * p.capf;
+  const nuMax = Math.max(p.mu1 / p.rho1, p.mu2 / p.rho2);
+  const viscous = 0.8 * h * h / (4 * nuMax);
+  const advective = p.cfl * h / Math.max(umax, 1e-6);
+  return { capillary, viscous, advective };
+}
+
+// Split a time interval T into equal steps no larger than the stable step, and run them.
+// Returns the number of steps taken (at most maxSteps).
+export function advanceBy(sim: { maxStableDt(): number; step(dt: number): void }, T: number, maxSteps: number): number {
+  let n = 0, left = T;
+  while (left > 1e-9 && n < maxSteps) {
+    const steps = Math.ceil(left / sim.maxStableDt() - 1e-9);
+    const dt = left / steps;
+    sim.step(dt); left -= dt; n++;
+  }
+  return n;
+}
+
+// ---------- body force ----------
+
+// Force per unit mass on the liquids. The container stands still, so this is gravity alone; the
+// rotation terms stay in the kernels (zero here) until the solver is reworked for heat transport.
+//   G     : gravity (m/s²), in container coordinates
+//   thd   : rotation rate (always 0)
+//   thdd  : rotation acceleration (always 0)
+//   pivot : rotation axis position (unused while thd = thdd = 0)
+export interface BodyForcing { G: [number, number]; thd: number; thdd: number; pivot: [number, number] }
+
+export function bodyForcing(p: SimParams, Hs: number): BodyForcing {
+  return { G: [0, -p.g], thd: 0, thdd: 0, pivot: [p.L / 2, Hs / 2] };
+}
+
+// ---------- theory ----------
+
+// Linear inviscid dispersion relation for interfacial waves between two layers under a rigid lid
+// (lower layer 1, thickness h1; upper layer 2, thickness h2). Returns the angular frequency.
+export interface TwoLayers { rho1: number; rho2: number; h1: number; h2: number; sigma: number; g: number }
+
+export function interfacialOmega(k: number, { rho1, rho2, h1, h2, sigma, g }: TwoLayers): number {
+  return Math.sqrt(((rho1 - rho2) * g * k + sigma * k ** 3) / (rho1 / Math.tanh(k * h1) + rho2 / Math.tanh(k * h2)));
+}
+
+// ---------- initial interface ----------
+
+// Area of the unit square below the line m1·x + m2·y = a, for m1, m2 >= 0 and m1 + m2 = 1
+// (the standard PLIC "volume from line constant" formula).
+export function cutVolume(m1: number, m2: number, a: number): number {
+  if (a <= 0) return 0;
+  if (a >= 1) return 1;
+  const mn = Math.min(m1, m2), mx = Math.max(m1, m2);
+  if (a < mn) return a * a / (2 * mn * mx);
+  if (a <= mx) return (a - 0.5 * mn) / mx;
+  const b = 1 - a;
+  return 1 - b * b / (2 * mn * mx);
+}
+
+// Fraction of the unit cell below the line y = c + slope·x (cell units).
+function fractionBelowLine(slope: number, c: number): number {
+  let mx = -slope, my = 1, a = c;
+  if (mx < 0) { a -= mx; mx = -mx; }
+  const s = mx + my;
+  return cutVolume(mx / s, my / s, a / s);
+}
+
+// Initial wax volume fraction in every cell, row by row (index j*nx + i).
+export function initialVolumeFraction(p: SimParams, nx: number, ny: number, h: number, Hs: number): Float32Array<ArrayBuffer> {
+  const F = new Float32Array(nx * ny);
+  const slope = Math.tan((p.initTilt || 0) * Math.PI / 180);
+  const L = p.L, A = p.initWaveAmp || 0, k = (p.initWaveMode || 1) * Math.PI / L, y0 = (p.initLevel ?? 0.5) * Hs;
+  const S = 64; // sub-samples per cell side for curved interfaces
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    let v: number;
+    if (p.init === 'drop') {
+      // circular drop of wax, radius dropR, at the centre of the container
+      const R = p.dropR, cx = L / 2, cy = Hs / 2;
+      let inside = 0;
+      for (let a = 0; a < S; a++) for (let b = 0; b < S; b++) {
+        const x = (i + (a + 0.5) / S) * h, y = (j + (b + 0.5) / S) * h;
+        if ((x - cx) ** 2 + (y - cy) ** 2 < R * R) inside++;
+      }
+      v = inside / (S * S);
+    } else if (A) {
+      // standing-wave start: interface at y0 + A cos(kx)
+      let s = 0;
+      for (let a = 0; a < S; a++) {
+        const x = (i + (a + 0.5) / S) * h, yI = y0 + A * Math.cos(k * x);
+        s += Math.min(1, Math.max(0, (yI - j * h) / h));
+      }
+      v = s / S;
+    } else {
+      // flat interface at height y0 through the centre line, tilted by initTilt: y <= y0 + slope (x - L/2)
+      const c = (y0 - j * h + slope * (i * h - L / 2)) / h;
+      v = fractionBelowLine(slope, c);
+    }
+    F[j * nx + i] = v;
+  }
+  return F;
+}
