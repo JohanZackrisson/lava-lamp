@@ -4,6 +4,8 @@
 //   1. Move the interface: geometric VOF with PLIC reconstruction (mixed Youngs-centred normals)
 //      and the Weymouth–Yue conservative direction-split advection. The x/y order alternates.
 //   2. Curvature of the new interface from height functions, for surface tension (balanced-force CSF).
+//   2b. Temperature: carried by the same velocities in the same two sweeps, then conducted
+//      (explicitly) with the bulb's heat flux in at the bottom and losses through walls and cap.
 //   3. Momentum: SSP-RK2 (Heun). Each stage adds advection (3rd-order upwind), viscous stress,
 //      surface tension and body forces, then projects onto divergence-free velocities by solving
 //      the variable-density pressure equation with geometric multigrid. Both stages use the new
@@ -15,7 +17,7 @@
 
 import {
   DEFAULTS, DIRECT_SOLVE_CELLS, gridLayout, multigridLevels, sorOmega, reductionChain,
-  stableTimeStep, advanceBy, bodyForcing, initialVolumeFraction,
+  stableTimeStep, advanceBy, bodyForcing, initialVolumeFraction, lampPeakFlux,
   type SimParams, type LevelSize,
 } from '../physics';
 import type { Field, FieldName, ProfileResult, RenderView, SimStats, Solver } from '../types';
@@ -43,8 +45,10 @@ export class WebGLSim implements Solver {
   time = 0; steps = 0; dtLast = 0;
   /** initial wax volume summed on the CPU (cells) */
   V0 = 0;
-  stats: SimStats = { vol1: 0, vol0: 0, ke: 0, umax: 0, over: 0 };
+  stats: SimStats = { vol1: 0, vol0: 0, ke: 0, umax: 0, over: 0, heat: 0, heatLoss: 0, Tmax: 0, Tmin: 0 };
 
+  /** T[0]: current temperature; T[1], T[2] receive the sweeps and the conduction step */
+  T: Texture[] = [];
   /** F[0] is the current interface; F[1], F[2] receive the two VOF sweeps */
   F: Texture[] = [];
   /** [0]: current velocity, [1]: before projection, [2]: after the first RK stage */
@@ -55,6 +59,7 @@ export class WebGLSim implements Solver {
   flux!: { x: Texture; y: Texture };
   levels: Level[] = [];
   reduction: Texture[] = [];
+  heatReduction: Texture[] = [];
 
   /** speed used for the CFL limit (with a safety margin when it comes from an old reading) */
   private umax = 0;
@@ -83,6 +88,7 @@ export class WebGLSim implements Solver {
     const three = (w: number, hh: number) => [tex(w, hh), tex(w, hh), tex(w, hh)];
 
     this.F = three(nx, ny);
+    this.T = three(nx, ny);
     this.U = three(nx + 1, ny);
     this.V = three(nx, ny + 1);
     this.flux = { x: tex(nx + 1, ny), y: tex(nx, ny + 1) };
@@ -93,19 +99,21 @@ export class WebGLSim implements Solver {
       ...L, phi: [tex(L.w, L.h), tex(L.w, L.h)], rhs: tex(L.w, L.h), bx: tex(L.w + 1, L.h), by: tex(L.w, L.h + 1),
     }));
     this.reduction = reductionChain(nx, ny).map(s => tex(s.w, s.h, 'RGBA'));
+    this.heatReduction = reductionChain(nx, ny).map(s => tex(s.w, s.h, 'RGBA'));
     for (const t of [...this.U, ...this.V, ...this.P]) k.clear(t);
 
     const F0 = initialVolumeFraction(p, nx, ny, h, this.Hs);
     k.upload(this.F[0], F0);
     this.V0 = F0.reduce((a, b) => a + b, 0);
+    k.upload(this.T[0], new Float32Array(nx * ny).fill(p.Tinit));
     this.generation++;
     this.time = 0; this.steps = 0; this.dtLast = 0;
     this.umax = 0; this.prevUmax = 0; this.volume0 = undefined;
-    this.stats = { vol1: this.V0, vol0: this.V0, ke: 0, umax: 0, over: 0 };
+    this.stats = { vol1: this.V0, vol0: this.V0, ke: 0, umax: 0, over: 0, heat: 0, heatLoss: 0, Tmax: p.Tinit, Tmin: p.Tinit };
   }
 
   private freeTextures(): void {
-    const all = [...this.F, ...this.U, ...this.V, ...this.P, ...this.reduction,
+    const all = [...this.F, ...this.T, ...this.U, ...this.V, ...this.P, ...this.reduction, ...this.heatReduction,
       ...this.levels.flatMap(L => [...L.phi, L.rhs, L.bx, L.by])];
     if (this.K) all.push(this.K, this.Kraw, this.flux.x, this.flux.y);
     for (const t of all) this.k.deleteTexture(t);
@@ -119,12 +127,22 @@ export class WebGLSim implements Solver {
     const p = this.p;
     return { rho1: p.rho1, rho2: p.rho2, mu1: p.mu1, mu2: p.mu2, sigma: p.sigma, rho0: 0.5 * (p.rho1 + p.rho2) };
   }
+  /** Uniforms of the heat kernels (the HEAT block in shaders.ts). */
+  private get heatUniforms() {
+    const p = this.p;
+    return {
+      Troom: p.Troom, q0: lampPeakFlux(p, this.nx, this.h), lampS: p.lampWidth * p.L, baseY: p.baseCover * this.Hs,
+      hWall: p.hWall, hCap: p.hCap, hFan: p.hFan, k1: p.k1, k2: p.k2, rc1: p.rho1 * p.cp1, rc2: p.rho2 * p.cp2,
+    };
+  }
 
   // ---------- one time step ----------
 
   step(dt: number): void {
     const k = this.k, N = this.gridSize, h = this.h, [U0, U1, U2] = this.U, [V0, V1, V2] = this.V;
-    const Fnew = this.p.freezeF ? this.F[0] : this.advectInterface(dt, this.steps % 2 === 1);
+    const yFirst = this.steps % 2 === 1;
+    const Fnew = this.p.freezeF ? this.F[0] : this.advectInterface(dt, yFirst);
+    this.heatStep(dt, yFirst, Fnew);
 
     k.run('curvature', this.Kraw, { N, h, tF: Fnew, wetting: this.p.wetting });
     k.run('curvatureFill', this.K, { N, h, tK: this.Kraw });
@@ -156,6 +174,18 @@ export class WebGLSim implements Solver {
       src = dst; dst = this.F[2];
     }
     return src;
+  }
+
+  /** Carry T with the flow (two sweeps T[0] → T[1] → T[2]), then conduct into T[1] and make it current. */
+  private heatStep(dt: number, yFirst: boolean, Fnew: Texture): void {
+    const k = this.k, N = this.gridSize, h = this.h, [T0, T1, T2] = this.T;
+    let src = T0, dst = T1;
+    for (const axis of yFirst ? ['y', 'x'] as const : ['x', 'y'] as const) {
+      k.run('heatAdvect' + axis.toUpperCase(), dst, { N, h, tT: src, tTstart: T0, tVel: axis === 'x' ? this.U[0] : this.V[0], dt });
+      src = dst; dst = T2;
+    }
+    k.run('heatDiffuse', T1, { N, h, tT: T2, tF: Fnew, dt, ...this.heatUniforms });
+    this.T = [T1, T0, T2];
   }
 
   private momentum(s: MomentumStage): void {
@@ -223,24 +253,29 @@ export class WebGLSim implements Solver {
 
   // ---------- statistics ----------
 
-  private runReduction(): Texture {
-    const k = this.k, p = this.p, R = this.reduction;
+  /** Both reductions; returns their 1×1 results (flow, heat). */
+  private runReduction(): [Texture, Texture] {
+    const k = this.k, p = this.p, R = this.reduction, H = this.heatReduction;
     k.run('stats', R[0], { N: this.gridSize, h: this.h, tF: this.F[0], tU: this.U[0], tV: this.V[0], rho1: p.rho1, rho2: p.rho2 });
-    for (let i = 1; i < R.length; i++) k.run('reduce', R[i], { N: [R[i].w, R[i].h], Nin: [R[i - 1].w, R[i - 1].h], tIn: R[i - 1] });
-    return R[R.length - 1];
+    k.run('heatStats', H[0], { N: this.gridSize, h: this.h, tT: this.T[0], tF: this.F[0], ...this.heatUniforms });
+    for (const C of [R, H])
+      for (let i = 1; i < C.length; i++) k.run('reduce', C[i], { N: [C[i].w, C[i].h], Nin: [C[i - 1].w, C[i - 1].h], tIn: C[i - 1] });
+    return [R[R.length - 1], H[H.length - 1]];
   }
 
-  /** r = [wax volume, kinetic energy, max speed, worst out-of-range F] */
+  /** r = [wax volume, kinetic energy, max speed, worst out-of-range F, stored heat, heat loss, max T, -min T] */
   private acceptStats(r: Float32Array, cflMargin: boolean): void {
     if (this.volume0 === undefined) this.volume0 = r[0];
     this.umax = cflMargin ? 1.15 * Math.max(r[2], this.prevUmax) : r[2];
     this.prevUmax = r[2];
-    this.stats = { vol1: r[0], vol0: this.volume0, ke: r[1], umax: r[2], over: r[3] };
+    this.stats = { vol1: r[0], vol0: this.volume0, ke: r[1], umax: r[2], over: r[3], heat: r[4], heatLoss: r[5], Tmax: r[6], Tmin: -r[7] };
   }
 
   /** Blocking: waits for the GPU and returns the statistics. */
   computeStats(): SimStats {
-    this.acceptStats(this.k.read(this.runReduction()), false);
+    const [a, b] = this.runReduction(), r = new Float32Array(8);
+    r.set(this.k.read(a)); r.set(this.k.read(b), 4);
+    this.acceptStats(r, false);
     return this.stats;
   }
 
@@ -255,14 +290,14 @@ export class WebGLSim implements Solver {
       this.pixelBuffers = [0, 1].map(() => {
         const b = gl.createBuffer()!;
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, b);
-        gl.bufferData(gl.PIXEL_PACK_BUFFER, 16, gl.STREAM_READ);
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, 32, gl.STREAM_READ);
         return b;
       });
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
     }
     // collect finished readbacks, oldest first
     while (this.pending.length && gl.getSyncParameter(this.pending[0].fence, gl.SYNC_STATUS) === gl.SIGNALED) {
-      const q = this.pending.shift()!, r = new Float32Array(4);
+      const q = this.pending.shift()!, r = new Float32Array(8);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, q.buffer);
       gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, r);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
@@ -270,11 +305,13 @@ export class WebGLSim implements Solver {
       if (q.generation === this.generation) this.acceptStats(r, true);
     }
     if (this.pending.length >= 2) return this.stats;   // both buffers still in flight
-    const last = this.runReduction(), buffer = this.pixelBuffers[this.nextBuffer];
+    const results = this.runReduction(), buffer = this.pixelBuffers[this.nextBuffer];
     this.nextBuffer ^= 1;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, last.fb);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
-    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, 0);
+    results.forEach((t, i) => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fb);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, 16 * i);
+    });
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
     this.pending.push({ buffer, fence: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)!, generation: this.generation });
     gl.flush();
@@ -283,17 +320,17 @@ export class WebGLSim implements Solver {
 
   /** Read a field back to the CPU (first channel; all four in rgba). */
   readField(name: FieldName): Field {
-    const T = { F: this.F[0], U: this.U[0], V: this.V[0], P: this.P[0], K: this.K }[name];
-    const rgba = this.k.read(T), data = new Float32Array(T.w * T.h);
+    const X = { F: this.F[0], U: this.U[0], V: this.V[0], P: this.P[0], K: this.K, T: this.T[0] }[name];
+    const rgba = this.k.read(X), data = new Float32Array(X.w * X.h);
     for (let i = 0; i < data.length; i++) data[i] = rgba[4 * i];
-    return { data, w: T.w, h: T.h, rgba };
+    return { data, w: X.w, h: X.h, rgba };
   }
 
   // ---------- drawing ----------
 
   render(o: RenderView): void {
     this.k.run('render', null, {
-      tF: this.F[0], tU: this.U[0], tV: this.V[0], N: this.gridSize, h: this.h, L: this.p.L, Hs: this.Hs,
+      tF: this.F[0], tU: this.U[0], tV: this.V[0], tT: this.T[0], tRange: o.tRange, N: this.gridSize, h: this.h, L: this.p.L, Hs: this.Hs,
       res: o.res, view: [...o.view, 0], X: 0, th: 0, pivot: [this.p.L / 2, this.Hs / 2], mode: o.mode, wall: o.wall,
     });
   }

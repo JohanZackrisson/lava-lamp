@@ -7,7 +7,7 @@
 
 import {
   DEFAULTS, SMALL_SOLVE_CELLS, gridLayout, multigridLevels, sorOmega, reductionChain,
-  stableTimeStep, advanceBy, bodyForcing, initialVolumeFraction,
+  stableTimeStep, advanceBy, bodyForcing, initialVolumeFraction, lampPeakFlux,
   type SimParams, type LevelSize,
 } from '../physics';
 import type { Field, FieldName, PhaseTiming, ProfileResult, RenderView, SimStats, Solver } from '../types';
@@ -24,6 +24,8 @@ interface Bound { kernel: string; group: GPUBindGroup }
 
 interface BindGroups {
   sweep: Record<'first' | 'second', Record<'x' | 'y', Bound>>;
+  heatSweep: Record<'first' | 'second', Record<'x' | 'y', Bound>>;
+  heatDiffuse: Bound; copyT: Bound;
   curvature: Bound; curvatureFill: Bound;
   beta: Bound; coarsenBeta: Bound[];
   momentum: Bound[][];
@@ -32,6 +34,7 @@ interface BindGroups {
   levels: { redZero: Bound; red: Bound; black: Bound; restrict?: Bound; prolong?: Bound; directSolve?: Bound }[];
   copyF: Bound;
   stats: Bound; reduce: Bound[];
+  heatStats: Bound; heatReduce: Bound[];
 }
 
 const STORAGE = () => GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
@@ -56,10 +59,13 @@ export class WebGPUSim implements Solver {
   nx = 0; ny = 0; h = 0; Hs = 0;
   time = 0; steps = 0; dtLast = 0;
   V0 = 0;
-  stats: SimStats = { vol1: 0, vol0: 0, ke: 0, umax: 0, over: 0 };
+  stats: SimStats = { vol1: 0, vol0: 0, ke: 0, umax: 0, over: 0, heat: 0, heatLoss: 0, Tmax: 0, Tmin: 0 };
 
   /** F[0]: current interface, F[1]: after the first sweep, F[2]: after the second (copied back to F[0]) */
   F: GPUBuffer[] = [];
+  /** T[0]: current temperature, T[1]: after the first sweep, T[2]: after the second; conduction
+   *  writes T[1], which is copied back to T[0] */
+  T: GPUBuffer[] = [];
   /** [0]: current velocity, [1]: before projection, [2]: after the first RK stage */
   U: GPUBuffer[] = [];
   V: GPUBuffer[] = [];
@@ -67,6 +73,7 @@ export class WebGPUSim implements Solver {
   K!: GPUBuffer; Kraw!: GPUBuffer;
   levels: Level[] = [];
   reduction: ReductionStage[] = [];
+  heatReduction: ReductionStage[] = [];
 
   private allBuffers: GPUBuffer[] = [];
   private gridUniform!: GPUBuffer;
@@ -82,6 +89,7 @@ export class WebGPUSim implements Solver {
   private volume0: number | undefined;
   private generation = 0;
   private readBuffers: GPUBuffer[] = [];
+  private statsBuffer!: GPUBuffer;
   private readBusy = [false, false];
   private nextRead = 0;
 
@@ -146,6 +154,7 @@ export class WebGPUSim implements Solver {
     const { nx, ny, h } = this, B = (n: number) => this.buffer(n);
 
     this.F = [B(nx * ny), B(nx * ny), B(nx * ny)];
+    this.T = [B(nx * ny), B(nx * ny), B(nx * ny)];
     this.U = [B((nx + 1) * ny), B((nx + 1) * ny), B((nx + 1) * ny)];
     this.V = [B(nx * (ny + 1)), B(nx * (ny + 1)), B(nx * (ny + 1))];
     this.K = B(nx * ny * 4); this.Kraw = B(nx * ny * 4);
@@ -162,11 +171,13 @@ export class WebGPUSim implements Solver {
     this.reduction = chain.map((s, i) => ({
       ...s, buf: B(s.w * s.h * 4), uniform: i ? this.uniform([s.w, s.h, chain[i - 1].w, chain[i - 1].h]) : null,
     }));
-    this.readBuffers = [0, 1].map(() => this.buffer(4, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST));
+    this.heatReduction = chain.map((s, i) => ({ ...s, buf: B(s.w * s.h * 4), uniform: this.reduction[i].uniform }));
+    this.readBuffers = [0, 1].map(() => this.buffer(8, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST));
+    this.statsBuffer = this.buffer(8);
     this.readBusy = [false, false]; this.nextRead = 0;
 
     this.gridUniform = this.uniform([nx, ny, f(h), f(0), f(p.L / 2), f(this.Hs / 2), f(0), f(0)]);
-    this.paramsUniform = this.buffer(28, UNIFORM());
+    this.paramsUniform = this.buffer(40, UNIFORM());
     const variant = (color: number, zeroGuess: number, stage: number) => this.uniform([color, zeroGuess, stage, 0]);
     this.variants = {
       redZero: variant(0, 1, 0), red: variant(0, 0, 0), black: variant(1, 0, 0),
@@ -176,12 +187,13 @@ export class WebGPUSim implements Solver {
     const F0 = initialVolumeFraction(p, nx, ny, h, this.Hs);
     this.dev.queue.writeBuffer(this.F[0], 0, F0);
     this.V0 = F0.reduce((a, b) => a + b, 0);
+    this.dev.queue.writeBuffer(this.T[0], 0, new Float32Array(nx * ny).fill(p.Tinit));
     this.buildBindGroups();
     this.setupRendering();
     this.generation++;
     this.time = 0; this.steps = 0; this.dtLast = 0;
     this.umax = 0; this.prevUmax = 0; this.volume0 = undefined;
-    this.stats = { vol1: this.V0, vol0: this.V0, ke: 0, umax: 0, over: 0 };
+    this.stats = { vol1: this.V0, vol0: this.V0, ke: 0, umax: 0, over: 0, heat: 0, heatLoss: 0, Tmax: p.Tinit, Tmin: p.Tinit };
   }
 
   private bind(kernel: string, resources: Record<string, GPUBuffer>): Bound {
@@ -206,12 +218,22 @@ export class WebGPUSim implements Solver {
         ? [this.bind('momentum', { ...common, Ubase: U[0], Uout: U[1], Vbase: V[0], Vout: V[1] })]
         : [this.bind('momentumU', { ...common, Ubase: U[0], Uout: U[1] }), this.bind('momentumV', { ...common, Vbase: V[0], Vout: V[1] })];
     };
-    const R = this.reduction;
+    const T = this.T, heatSweep = (axis: 'x' | 'y', Ts: GPUBuffer, Tout: GPUBuffer): Bound =>
+      this.bind('heatAdvect' + axis.toUpperCase(), { grid, params, Ts, Tstart: T[0], Vel: axis === 'x' ? U[0] : V[0], Tout });
+    const R = this.reduction, H = this.heatReduction;
     this.bg = {
       sweep: {
         first: { x: sweep('x', F[0], F[1]), y: sweep('y', F[0], F[1]) },
         second: { x: sweep('x', F[1], F[2]), y: sweep('y', F[1], F[2]) },
       },
+      heatSweep: {
+        first: { x: heatSweep('x', T[0], T[1]), y: heatSweep('y', T[0], T[1]) },
+        second: { x: heatSweep('x', T[1], T[2]), y: heatSweep('y', T[1], T[2]) },
+      },
+      heatDiffuse: this.bind('heatDiffuse', { grid, params, Ts: T[2], Fs: Fnew, Tout: T[1] }),
+      copyT: this.bind('copy', { grid, Src: T[1], Dst: T[0] }),
+      heatStats: this.bind('heatStats', { grid, params, Ts: T[0], Fs: F[0], Out: H[0].buf }),
+      heatReduce: H.slice(1).map((S, i) => this.bind('reduce', { red: S.uniform!, In: H[i].buf, Out: S.buf })),
       curvature: this.bind('curvature', { grid, params, Fs: Fnew, Kout: this.Kraw }),
       curvatureFill: this.bind('curvatureFill', { grid, Kin: this.Kraw, Kout: this.K }),
       beta: this.bind('beta', { grid, params, Fs: Fnew, BetaX: L0.bx, BetaY: L0.by }),
@@ -252,7 +274,7 @@ export class WebGPUSim implements Solver {
 
   /** Material constants and the body force at both RK stages; layout of struct Params. */
   private writeParams(dt: number): void {
-    const p = this.p, a = new Float32Array(28);
+    const p = this.p, a = new Float32Array(40);
     a.set([dt, p.rho1, p.rho2, p.mu1, p.mu2, p.sigma, 0.5 * (p.rho1 + p.rho2), p.noAdvection ? 0 : 1]);
     const stages = [[0, 1, dt], [0.5, 0.5, 0.5 * dt]];
     stages.forEach(([wOld, wNew, dtProj], k) => {
@@ -260,6 +282,9 @@ export class WebGPUSim implements Solver {
       a.set([wOld, wNew, dtProj, fo.thd, fo.G[0], fo.G[1], fo.thdd, 0], 8 + 8 * k);
     });
     a.set([p.wetting, 0, 0, 0], 24);
+    a.set([p.Troom, lampPeakFlux(p, this.nx, this.h), p.lampWidth * p.L, p.baseCover * this.Hs], 28);
+    a.set([p.hWall, p.hCap, p.hFan, 0], 32);
+    a.set([p.k1, p.k2, p.rho1 * p.cp1, p.rho2 * p.cp2], 36);
     this.dev.queue.writeBuffer(this.paramsUniform, 0, a);
   }
 
@@ -272,6 +297,15 @@ export class WebGPUSim implements Solver {
     this.dispatch(pass, s.second[b], nx, ny);
   }
 
+  /** T carried in two sweeps, then conducted into T[1] (copied to T[0] at the end of the step). */
+  private encodeHeat(pass: GPUComputePassEncoder, yFirst: boolean): void {
+    const { nx, ny } = this, s = this.bg.heatSweep;
+    const [a, b] = yFirst ? ['y', 'x'] as const : ['x', 'y'] as const;
+    this.dispatch(pass, s.first[a], nx, ny);
+    this.dispatch(pass, s.second[b], nx, ny);
+    this.dispatch(pass, this.bg.heatDiffuse, nx, ny);
+  }
+
   private encodeCoefficients(pass: GPUComputePassEncoder): void {
     const { nx, ny } = this, bg = this.bg;
     this.dispatch(pass, bg.beta, nx + 1, ny + 1);
@@ -282,6 +316,7 @@ export class WebGPUSim implements Solver {
   private encodeStep(pass: GPUComputePassEncoder): void {
     const { nx, ny } = this, bg = this.bg, p = this.p;
     this.encodeInterface(pass, this.steps % 2 === 1);
+    this.encodeHeat(pass, this.steps % 2 === 1);
     this.dispatch(pass, bg.curvature, nx, ny); this.dispatch(pass, bg.curvatureFill, nx, ny);
     this.encodeCoefficients(pass);
     for (let k = 0; k < 2; k++) {
@@ -292,6 +327,7 @@ export class WebGPUSim implements Solver {
       this.dispatch(pass, bg.correct[k], nx + 1, ny + 1);
     }
     this.dispatch(pass, bg.copyF, nx, ny);
+    this.dispatch(pass, bg.copyT, nx, ny);
   }
 
   private encodeSmooth(pass: GPUComputePassEncoder, l: number, n: number, zeroGuess: boolean): void {
@@ -329,20 +365,24 @@ export class WebGPUSim implements Solver {
 
   // ---------- statistics ----------
 
-  private encodeStats(enc: GPUCommandEncoder): GPUBuffer {
-    const pass = enc.beginComputePass(), R = this.reduction;
+  /** Records both reductions and copies their results (8 floats) into dst. */
+  private encodeStats(enc: GPUCommandEncoder, dst: GPUBuffer): void {
+    const pass = enc.beginComputePass(), R = this.reduction, H = this.heatReduction;
     this.dispatch(pass, this.bg.stats, this.nx, this.ny);
     this.bg.reduce.forEach((b, i) => this.dispatch(pass, b, R[i + 1].w, R[i + 1].h));
+    this.dispatch(pass, this.bg.heatStats, this.nx, this.ny);
+    this.bg.heatReduce.forEach((b, i) => this.dispatch(pass, b, H[i + 1].w, H[i + 1].h));
     pass.end();
-    return R[R.length - 1].buf;
+    enc.copyBufferToBuffer(R[R.length - 1].buf, 0, dst, 0, 16);
+    enc.copyBufferToBuffer(H[H.length - 1].buf, 0, dst, 16, 16);
   }
 
-  /** r = [wax volume, kinetic energy, max speed, worst out-of-range F] */
+  /** r = [wax volume, kinetic energy, max speed, worst out-of-range F, stored heat, heat loss, max T, -min T] */
   private acceptStats(r: Float32Array): void {
     if (this.volume0 === undefined) this.volume0 = r[0];
     this.umax = 1.15 * Math.max(r[2], this.prevUmax);
     this.prevUmax = r[2];
-    this.stats = { vol1: r[0], vol0: this.volume0, ke: r[1], umax: r[2], over: r[3] };
+    this.stats = { vol1: r[0], vol0: this.volume0, ke: r[1], umax: r[2], over: r[3], heat: r[4], heatLoss: r[5], Tmax: r[6], Tmin: -r[7] };
   }
 
   /** Non-blocking: starts a reduction and readback; the result lands in this.stats a frame or two later. */
@@ -351,7 +391,7 @@ export class WebGPUSim implements Solver {
     if (this.readBusy[i]) return this.stats;
     this.writeParams(this.dtLast);
     const enc = this.dev.createCommandEncoder();
-    enc.copyBufferToBuffer(this.encodeStats(enc), 0, this.readBuffers[i], 0, 16);
+    this.encodeStats(enc, this.readBuffers[i]);
     this.dev.queue.submit([enc.finish()]);
     this.readBusy[i] = true; this.nextRead ^= 1;
     const buf = this.readBuffers[i], generation = this.generation;
@@ -376,15 +416,16 @@ export class WebGPUSim implements Solver {
 
   async computeStats(): Promise<SimStats> {
     this.writeParams(this.dtLast);
-    const enc = this.dev.createCommandEncoder(), last = this.encodeStats(enc);
+    const enc = this.dev.createCommandEncoder();
+    this.encodeStats(enc, this.statsBuffer);
     this.dev.queue.submit([enc.finish()]);
-    this.acceptStats(await this.readBuffer(last));
+    this.acceptStats(await this.readBuffer(this.statsBuffer));
     return this.stats;
   }
 
   /** Buffers are padded to 16 bytes, so data may be slightly longer than w·h. */
   async readField(name: FieldName): Promise<Field> {
-    const data = await this.readBuffer({ F: this.F[0], U: this.U[0], V: this.V[0], P: this.P, K: this.K }[name]);
+    const data = await this.readBuffer({ F: this.F[0], U: this.U[0], V: this.V[0], P: this.P, K: this.K, T: this.T[0] }[name]);
     const w = name === 'U' ? this.nx + 1 : this.nx, h = name === 'V' ? this.ny + 1 : this.ny;
     return { data, w, h, rgba: name === 'K' ? data : null };
   }
@@ -456,10 +497,10 @@ export class WebGPUSim implements Solver {
         primitive: { topology: 'triangle-list' },
       });
     }
-    this.viewUniform = this.buffer(16, UNIFORM());
+    this.viewUniform = this.buffer(20, UNIFORM());
     this.renderBindGroup = this.dev.createBindGroup({
       layout: this.renderPipeline.getBindGroupLayout(0),
-      entries: [this.viewUniform, this.F[0], this.U[0], this.V[0]].map((buffer, i) => ({ binding: i, resource: { buffer } })),
+      entries: [this.viewUniform, this.F[0], this.U[0], this.V[0], this.T[0]].map((buffer, i) => ({ binding: i, resource: { buffer } })),
     });
   }
 
@@ -469,7 +510,8 @@ export class WebGPUSim implements Solver {
     const p = this.p;
     this.dev.queue.writeBuffer(this.viewUniform!, 0, packUniform([
       f(o.res[0]), f(o.res[1]), f(o.view[0]), f(o.view[1]), f(o.view[2]), f(0), f(0), f(o.wall),
-      f(p.L), f(this.Hs), f(p.L / 2), f(this.Hs / 2), this.nx, this.ny, o.mode, 0]));
+      f(p.L), f(this.Hs), f(p.L / 2), f(this.Hs / 2), this.nx, this.ny, o.mode, 0,
+      f(o.tRange[0]), f(o.tRange[1]), f(0), f(0)]));
     const enc = this.dev.createCommandEncoder();
     const rp = enc.beginRenderPass({
       colorAttachments: [{

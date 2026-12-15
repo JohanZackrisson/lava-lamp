@@ -6,6 +6,10 @@
 //     liquid 2 is the glycol-water liquid around it.
 //   - F is the volume fraction of wax in a cell: 1 = all wax, 0 = all liquid.
 //   - The container stands still: gravity is the only body force.
+//   - T is the temperature in °C at cell centres. Heat comes in through the bottom (the bulb, a
+//     bell-shaped flux under the centre) and leaves through the side walls and the cap to room
+//     air. The slice is given a nominal depth equal to its width L, so the bulb's power in W
+//     becomes a power per metre of depth (W/m) as the 2D model needs.
 //   - Grid: nx × ny square cells of size h. MAC staggering: F and pressure at cell centres,
 //     u on vertical faces ((nx+1) × ny values), v on horizontal faces (nx × (ny+1) values).
 
@@ -28,6 +32,21 @@ export interface SimParams {
   /** height of the initial flat interface, as a fraction of the container height */
   initLevel: number;
   initTilt: number; initWaveAmp: number; initWaveMode: number; dropR: number;
+  // ---- heat (milestone 3: temperature is carried and conducted, but does not yet move the liquids)
+  /** room temperature, and the temperature everything starts at (°C) */
+  Troom: number; Tinit: number;
+  /** specific heat capacity of the wax and of the liquid (J/kg·K) */
+  cp1: number; cp2: number;
+  /** thermal conductivity of the wax and of the liquid (W/m·K) */
+  k1: number; k2: number;
+  /** bulb power (W), the fraction of it that reaches the liquid, and the width of the heated
+   *  patch under the centre (standard deviation, as a fraction of L) */
+  lampPower: number; lampEff: number; lampWidth: number;
+  /** heat transfer coefficients to room air (W/m²·K): side walls (air film plus glass), cap,
+   *  and extra cooling on the cap and the top third of the walls (like a fan) */
+  hWall: number; hCap: number; hFan: number;
+  /** the bottom part of the walls that sits inside the lamp's base and loses no heat (fraction of the height) */
+  baseCover: number;
   /** debugging: keep the interface fixed */
   freezeF?: boolean;
   /** debugging: switch off momentum advection */
@@ -44,6 +63,15 @@ export const DEFAULTS: SimParams = {
   sigma: 0.010,                // wax–liquid interfacial tension, lowered by surfactant (N/m)
   wetting: 1,                  // the glycol-water liquid wets the glass; the wax does not
   g: 9.81,
+
+  // heat (docs/PLAN.md, "Properties" and "Heat source at the bottom and cooling at the top")
+  Troom: 22, Tinit: 22,        // Mathmos: 20–24 °C rooms work best
+  cp1: 2500, cp2: 3800,        // paraffin 2.1–2.9 J/g·K; water with 30% glycol (estimate)
+  k1: 0.2, k2: 0.5,            // estimates
+  lampPower: 35, lampEff: 0.5, lampWidth: 0.15,   // 35 W bulb (Mathmos Astro), half of it into the liquid
+  hWall: 7.8,                  // 1/(1/8 W/m²K air + 3 mm glass / 1.1 W/m·K)
+  hCap: 10, hFan: 0,           // the metal cap loses a little more than the glass
+  baseCover: 0.1,
 
   // numerics
   cfl: 0.5,                    // advective Courant number (the interface advection needs ≤ 0.5)
@@ -106,10 +134,10 @@ export function reductionChain(nx: number, ny: number): { w: number; h: number }
 // ---------- time step ----------
 
 // Largest stable time step: the smallest of the capillary-wave limit (Brackbill et al.),
-// the explicit-viscosity limit and the advective CFL limit.
+// the explicit-viscosity and explicit heat-conduction limits and the advective CFL limit.
 export function stableTimeStep(p: SimParams, h: number, umax: number): number {
   const l = timeStepLimits(p, h, umax);
-  return Math.min(l.capillary, l.viscous, l.advective);
+  return Math.min(l.capillary, l.viscous, l.thermal, l.advective);
 }
 
 /**
@@ -117,12 +145,15 @@ export function stableTimeStep(p: SimParams, h: number, umax: number): number {
  * Basilisk uses √(ρ̄h³/πσ), i.e. capf = √2), explicit viscosity, and the advective CFL condition
  * (p.cfl·h/umax; the interface advection is designed for CFL ≤ 0.5).
  */
-export function timeStepLimits(p: SimParams, h: number, umax: number): { capillary: number; viscous: number; advective: number } {
+export function timeStepLimits(p: SimParams, h: number, umax: number): { capillary: number; viscous: number; thermal: number; advective: number } {
   const capillary = Math.sqrt((p.rho1 + p.rho2) * 0.5 * h ** 3 / (2 * Math.PI * Math.max(p.sigma, 1e-12))) * p.capf;
   const nuMax = Math.max(p.mu1 / p.rho1, p.mu2 / p.rho2);
   const viscous = 0.8 * h * h / (4 * nuMax);
   const advective = p.cfl * h / Math.max(umax, 1e-6);
-  return { capillary, viscous, advective };
+  // explicit conduction: dt·α·4/h² ≤ 1 for the most diffusive liquid (with a 20% margin, as for viscosity)
+  const alphaMax = Math.max(p.k1 / (p.rho1 * p.cp1), p.k2 / (p.rho2 * p.cp2));
+  const thermal = 0.8 * h * h / (4 * alphaMax);
+  return { capillary, viscous, thermal, advective };
 }
 
 // Split a time interval T into equal steps no larger than the stable step, and run them.
@@ -150,6 +181,29 @@ export interface BodyForcing { G: [number, number]; thd: number; thdd: number; p
 export function bodyForcing(p: SimParams, Hs: number): BodyForcing {
   return { G: [0, -p.g], thd: 0, thdd: 0, pivot: [p.L / 2, Hs / 2] };
 }
+
+// ---------- heat ----------
+
+/** Heat the bulb puts into the liquid per metre of depth (W/m). */
+export const heatInput = (p: SimParams): number => p.lampPower * p.lampEff / p.L;
+
+/**
+ * Peak heat flux through the bottom (W/m²): the flux is q0·exp(-(x - L/2)²/2s²), with q0 chosen
+ * so the flux summed over the bottom faces of the grid is exactly heatInput (no heat goes missing
+ * to the discretisation).
+ */
+export function lampPeakFlux(p: SimParams, nx: number, h: number): number {
+  const s = p.lampWidth * p.L;
+  let sum = 0;
+  for (let i = 0; i < nx; i++) sum += Math.exp(-(((i + 0.5) * h - p.L / 2) ** 2) / (2 * s * s)) * h;
+  return heatInput(p) / sum;
+}
+
+/** Volumetric heat capacity ρ·c_p of a cell with wax fraction F (J/m³·K). */
+export const heatCapacity = (p: SimParams, F: number): number => {
+  const f = Math.min(1, Math.max(0, F));
+  return f * p.rho1 * p.cp1 + (1 - f) * p.rho2 * p.cp2;
+};
 
 // ---------- theory ----------
 

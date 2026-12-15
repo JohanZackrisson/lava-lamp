@@ -26,6 +26,9 @@ struct Params {               // rewritten before every step
   mu2: f32, sigma: f32, rho0: f32, advect: f32,
   stage: array<Stage, 2>,
   wall: vec4f,                // x: wetting of the glass by the liquid
+  heatA: vec4f,               // Troom, q0 (peak lamp flux), lampS (its width, m), baseY (top of the insulated part, m)
+  heatB: vec4f,               // hWall, hCap, hFan, -
+  heatC: vec4f,               // k1, k2, rho1·cp1, rho2·cp2
 };
 struct Level { nx: i32, ny: i32, coarseNx: i32, coarseNy: i32, h: f32, _pad: f32, sorOmega: f32, _pad2: f32 };
 struct Reduce { nx: i32, ny: i32, inNx: i32, inNy: i32 };
@@ -173,6 +176,82 @@ fn faceFlux(c: vec2i) -> f32 {
 };
 KERNELS.advectX = advectKernel('x');
 KERNELS.advectY = advectKernel('y');
+
+// ---------- heat (see the WebGL kernels for the method) ----------
+const TEMP_AT = `
+fn tAt(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(grid.nx - 1, grid.ny - 1)); return Ts[q.x + q.y * grid.nx]; }
+`;
+const heatAdvectKernel = (axis: Axis): Kernel => {
+  const X = axis === 'x', along = axis;
+  const e = X ? 'vec2i(1, 0)' : 'vec2i(0, 1)';
+  return {
+    bindings: [['grid', 'grid'], ['params', 'params'], ['Ts', 'read'], ['Tstart', 'read'], ['Vel', 'read'], ['Tout', 'write']],
+    src: TEMP_AT + `
+fn velAt(f: vec2i) -> f32 { return Vel[${X ? 'f.x + f.y * (grid.nx + 1)' : 'f.x + f.y * grid.nx'}]; }
+fn faceFlux(f: vec2i) -> f32 {
+  if (f.${along} == 0 || f.${along} == grid.n${along}) { return 0.0; }
+  let u = velAt(f); let cr = u * params.dt / grid.h;
+  let pos = u > 0.0;
+  let Tu = tAt(select(f, f - ${e}, pos)); let Td = tAt(select(f - ${e}, f, pos)); let Tuu = tAt(select(f + ${e}, f - 2 * ${e}, pos));
+  let dd = Td - Tu; let du = Tu - Tuu;
+  let slope = select(0.0, 2.0 * du * dd / (du + dd), du * dd > 0.0);
+  return cr * (Tu + 0.5 * (1.0 - abs(cr)) * slope);
+}
+` + onGrid(`
+  if (c.x >= nx || c.y >= ny) { return; }
+  let o = c.x + c.y * nx;
+  let du = velAt(c + ${e}) - velAt(c);
+  Tout[o] = Ts[o] + (faceFlux(c) - faceFlux(c + ${e}) + Tstart[o] * du * params.dt / h);`),
+  };
+};
+KERNELS.heatAdvectX = heatAdvectKernel('x');
+KERNELS.heatAdvectY = heatAdvectKernel('y');
+
+const HEAT = `
+fn cellK(F0: f32) -> f32 { let F = clamp(F0, 0.0, 1.0); return F * params.heatC.x + (1.0 - F) * params.heatC.y; }
+fn cellRC(F0: f32) -> f32 { let F = clamp(F0, 0.0, 1.0); return F * params.heatC.z + (1.0 - F) * params.heatC.w; }
+fn robin(hc: f32, T: f32, k: f32) -> f32 { return hc * (T - params.heatA.x) / (1.0 + 0.5 * hc * grid.h / k); }
+fn heatLoss(c: vec2i, T: f32, k: f32) -> f32 {
+  let h = grid.h; let y = (f32(c.y) + 0.5) * h; let Hs = f32(grid.ny) * h;
+  let hw = select(params.heatB.x + select(0.0, params.heatB.z, y > Hs * 2.0 / 3.0), 0.0, y < params.heatA.w);
+  var s = 0.0;
+  if (c.x == 0) { s += robin(hw, T, k); }
+  if (c.x == grid.nx - 1) { s += robin(hw, T, k); }
+  if (c.y == grid.ny - 1) { s += robin(params.heatB.y + params.heatB.z, T, k); }
+  return s;
+}
+fn lampFlux(c: vec2i) -> f32 {
+  if (c.y != 0) { return 0.0; }
+  let x = (f32(c.x) + 0.5) * grid.h - 0.5 * f32(grid.nx) * grid.h;
+  let sd = params.heatA.z;
+  return params.heatA.y * exp(-x * x / (2.0 * sd * sd));
+}
+`;
+KERNELS.heatDiffuse = {
+  bindings: [['grid', 'grid'], ['params', 'params'], ['Ts', 'read'], ['Fs', 'read'], ['Tout', 'write']],
+  src: TEMP_AT + CELL_AT + HEAT + onGrid(`
+  if (c.x >= nx || c.y >= ny) { return; }
+  let o = c.x + c.y * nx;
+  let T = Ts[o]; let F = Fs[o]; let k = cellK(F);
+  var s = 0.0;
+  var nb = array<vec2i, 4>(vec2i(-1, 0), vec2i(1, 0), vec2i(0, -1), vec2i(0, 1));
+  for (var q = 0; q < 4; q++) {
+    let n = c + nb[q];
+    if (any(n < vec2i(0)) || n.x >= nx || n.y >= ny) { continue; }
+    let kn = cellK(cellAt(n));
+    s += 2.0 * k * kn / (k + kn) * (tAt(n) - T) / (h * h);
+  }
+  s += (lampFlux(c) - heatLoss(c, T, k)) / h;
+  Tout[o] = T + params.dt * s / cellRC(F);`),
+};
+KERNELS.heatStats = {
+  bindings: [['grid', 'grid'], ['params', 'params'], ['Ts', 'read'], ['Fs', 'read'], ['Out', 'write4']],
+  src: HEAT + onGrid(`
+  if (c.x >= nx || c.y >= ny) { return; }
+  let o = c.x + c.y * nx;
+  let T = Ts[o]; let F = Fs[o];
+  Out[o] = vec4f(cellRC(F) * (T - params.heatA.x) * h * h, heatLoss(c, T, cellK(F)) * h, T, -T);`),
+};
 
 // ---------- curvature ----------
 KERNELS.curvature = {
@@ -491,16 +570,27 @@ struct View {
   scale: f32, X: f32, th: f32, wall: f32,   // metres per pixel; offset and angle (both 0); wall thickness
   L: f32, Hs: f32, pivot: vec2f,
   nx: i32, ny: i32, mode: i32, _pad: i32,
+  tRange: vec2f, _pad3: vec2f,        // ends of the heat colour scale (°C)
 };
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> Fb: array<f32>;
 @group(0) @binding(2) var<storage, read> Ub: array<f32>;
 @group(0) @binding(3) var<storage, read> Vb: array<f32>;
+@group(0) @binding(4) var<storage, read> Tb: array<f32>;
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return vec4f(p * 2.0 - 1.0, 0.0, 1.0); }
 fn Fat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny - 1)); return Fb[q.x + q.y * view.nx]; }
 fn Uat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx, view.ny - 1)); return Ub[q.x + q.y * (view.nx + 1)]; }
 fn Vat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny)); return Vb[q.x + q.y * view.nx]; }
+fn Tat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny - 1)); return Tb[q.x + q.y * view.nx]; }
+fn heatColour(t0: f32) -> vec3f {
+  let t = clamp(t0, 0.0, 1.0);
+  let c0 = vec3f(0.000218, 0.001651, -0.019480); let c1 = vec3f(0.106513, 0.563956, 3.932712);
+  let c2 = vec3f(11.602493, -3.972854, -15.942394); let c3 = vec3f(-41.703996, 17.436398, 44.354145);
+  let c4 = vec3f(77.162935, -33.402359, -81.807311); let c5 = vec3f(-71.319428, 32.626064, 73.209519);
+  let c6 = vec3f(25.131126, -12.242669, -23.070325);
+  return clamp(c0 + t * (c1 + t * (c2 + t * (c3 + t * (c4 + t * (c5 + t * c6))))), vec3f(0.0), vec3f(1.0));
+}
 @fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let fc = vec2f(pos.x, view.res.y - pos.y);                 // y up, like gl_FragCoord
   let w = view.origin + fc * view.scale;
@@ -511,6 +601,8 @@ fn Vat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny)
   let q = b / h - 0.5; let i = vec2i(floor(q)); let fr = q - vec2f(i);
   let f = mix(mix(Fat(i), Fat(i + vec2i(1, 0)), fr.x), mix(Fat(i + vec2i(0, 1)), Fat(i + vec2i(1, 1)), fr.x), fr.y);
   let fw = max(fwidth(f), 1e-4);
+  let T = mix(mix(Tat(i), Tat(i + vec2i(1, 0)), fr.x), mix(Tat(i + vec2i(0, 1)), Tat(i + vec2i(1, 1)), fr.x), fr.y);
+  let Tw = max(fwidth(T), 1e-6);
   let L = view.L; let Hs = view.Hs;
   let outside = max(max(-b.x, b.x - L), max(-b.y, b.y - Hs));
   let bg = mix(vec3f(0.04, 0.025, 0.03), vec3f(0.07, 0.045, 0.05), fc.y / view.res.y);
@@ -528,7 +620,13 @@ fn Vat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny)
   let rim = 1.0 - smoothstep(0.5, 3.5, abs(f - 0.5) / fw);
   col = mix(col, vec3f(1.0, 0.72, 0.38), 0.45 * rim * a);
   col = mix(col, vec3f(0.16, 0.05, 0.08), 0.6 * edge);
-  if (view.mode > 0) {
+  if (view.mode == 3) {
+    let tr = view.tRange;
+    col = heatColour((T - tr.x) / (tr.y - tr.x));
+    let iso = abs(fract((T - tr.x) / 5.0 + 0.5) - 0.5) * 5.0 / Tw;
+    col = mix(col, vec3f(1.0), 0.25 * (1.0 - smoothstep(0.5, 1.5, iso)));
+    col = mix(col, vec3f(0.75, 0.95, 1.0), 0.8 * edge);
+  } else if (view.mode > 0) {
     let k = vec2i(floor(b / h + 0.5));
     let vort = ((Vat(k) - Vat(k - vec2i(1, 0))) - (Uat(k) - Uat(k - vec2i(0, 1)))) / h;
     let ic = vec2i(floor(b / h));

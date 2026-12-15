@@ -11,10 +11,14 @@ export interface SimStats {
   umax: number;
   /** worst amount by which a volume fraction left [0, 1] */
   over: number;
+  /** heat stored above room temperature (J/m), heat lost through the walls and cap now (W/m) */
+  heat: number; heatLoss: number;
+  /** hottest and coldest cell (°C) */
+  Tmax: number; Tmin: number;
 }
 
-/** 0: liquids, 1: vorticity overlay, 2: speed overlay */
-export type ViewMode = 0 | 1 | 2;
+/** 0: liquids, 1: vorticity overlay, 2: speed overlay, 3: temperature */
+export type ViewMode = 0 | 1 | 2 | 3;
 
 export interface RenderView {
   /** canvas size in pixels */
@@ -24,9 +28,11 @@ export interface RenderView {
   mode: ViewMode;
   /** drawn wall thickness (m) */
   wall: number;
+  /** temperatures at the cold and hot ends of the heat colour scale (°C) */
+  tRange: [number, number];
 }
 
-export type FieldName = 'F' | 'U' | 'V' | 'P' | 'K';
+export type FieldName = 'F' | 'U' | 'V' | 'P' | 'K' | 'T';
 export interface Field { data: Float32Array; w: number; h: number; rgba: Float32Array | null }
 
 export interface PhaseTiming { ms: number; passes: number }

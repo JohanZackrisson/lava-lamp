@@ -13,13 +13,21 @@ behaves like a real lamp.
 
 ## Status
 
-Milestone 1 of 6 (see the build plan in docs/PLAN.md) is done: liquid-sim's solver, without the
-tank motion, phone tilt and ray-traced look, with the liquids renamed to wax (liquid 1, `F` is
-the wax fraction) and glycol-water (liquid 2), in a plain rectangular container 10 cm wide and
-30 cm tall. There is no temperature yet, so the wax density is fixed: cold wax rests at the
-bottom, and wax made lighter than the liquid breaks out of the pool and rises in plumes.
+Milestones 1 and 3 of 6 (see the build plan in docs/PLAN.md) are done:
 
-Next: milestone 2, the lamp-shaped bottle cut into the grid.
+- **1:** liquid-sim's solver, without the tank motion, phone tilt and ray-traced look, with the
+  liquids renamed to wax (liquid 1, `F` is the wax fraction) and glycol-water (liquid 2), in a
+  plain rectangular container 10 cm wide and 30 cm tall.
+- **3:** a temperature field. The bulb heats the bottom, the glass and the cap lose heat to the
+  room, and the flow carries the heat. The *Heat* view shows it. Temperature does not yet change
+  the densities, so the wax density is still fixed: cold wax rests at the bottom, and wax made
+  lighter than the liquid breaks out of the pool and rises in plumes.
+
+Milestone 2, the lamp-shaped bottle, is parked: the first attempt (cells outside the glass made
+solid, a staircase wall) lets a flow start along the stepped walls in liquid that should stay
+still. Heat came first because it matters more.
+
+Next: milestone 4, buoyancy from temperature, so the heat drives the wax.
 
 ## Getting started
 
@@ -73,6 +81,28 @@ not cling to the walls. The curvature kernels treat the cells beyond the walls a
 surface tension pulls it away. `wetting` = 0 gives liquid-sim's 90° walls, which the solver tests
 keep.
 
+**Heat.** Temperature `T` (°C) lives at the cell centres. Each step it is carried by the same
+face velocities and in the same two directional sweeps as the interface, in conservative form
+with a van Leer limited face value; the dilation term uses the value from the start of the step,
+as Weymouth–Yue do for the volume fraction, so a uniform temperature stays exactly uniform. Then
+it conducts, explicitly (heat conducts so slowly that its time-step limit, seconds, never binds),
+with the harmonic mean of the two cells' conductivities on each face. The boundary conditions:
+
+- bottom: the bulb's power times its efficiency (35 W × 50%), per metre of the slice's nominal
+  depth (its width), as a bell-shaped flux under the centre, normalised on the grid so exactly
+  that much goes in;
+- side walls: loss `hWall·(T - Troom)` through the air film and the glass, none on the bottom
+  tenth (inside the base), plus `hFan` on the top third;
+- top: the cap, `hCap + hFan`.
+
+Each wall loss is in series with the conduction across the half cell between the cell centre and
+the wall, so the steady state of a slab heated below and cooled above is exact at the cell
+centres. The solvers report the heat stored above room temperature, the heat lost now, and the
+hottest and coldest cell, and the page shows them.
+
+Heat is carried as temperature, so where wax and liquid (with different heat capacities) swap
+places, the total heat is conserved only approximately; without flow the balance is exact.
+
 The rotation terms of liquid-sim's moving tank are still in the kernels, always zero here; they
 go when the solver is reworked for heat transport (milestone 3).
 
@@ -90,13 +120,14 @@ results on every machine. Set `HARDWARE_GPU=1` to run them on the graphics card 
 
 | File | What it checks |
 |---|---|
-| `tests/unit/physics.test.ts` | PLIC cut volumes, initial interface and wax pool, grid and multigrid layout, body force, time-step limit, step splitting, two-layer wave theory, lamp defaults |
+| `tests/unit/physics.test.ts` | PLIC cut volumes, initial interface and wax pool, grid and multigrid layout, body force, time-step limit, step splitting, two-layer wave theory, lamp defaults, bulb heat input, conduction time-step limit |
 | `tests/gpu/conservation.test.ts` | each liquid's volume is conserved (drift < 1e-5) and F stays in [0, 1] while the interface overturns |
 | `tests/gpu/rest.test.ts` | a level interface stays at rest, with the right hydrostatic pressure gradient in each layer |
 | `tests/gpu/surface-tension.test.ts` | a static drop has the Laplace pressure jump σ/R (within 1.5%), and spurious currents stay below 5e-5 m/s |
 | `tests/gpu/interfacial-wave.test.ts` | a standing wave oscillates within 3% of linear theory and decays slowly |
 | `tests/gpu/engines-agree.test.ts` | WebGL2 and WebGPU give the same fields (pressure up to a constant) after 300 steps |
 | `tests/gpu/solver.test.ts` | reset, changing the grid, changing parameters while running, the CFL time-step limit |
+| `tests/gpu/heat.test.ts` | conduction reaches the exact steady profile of a slab heated below and cooled above (within 0.2%); stored heat changes by exactly heat in minus heat out; the flow carries heat without new hot or cold spots and keeps a uniform temperature uniform; both engines give the same temperature field |
 | `tests/gpu/lamp.test.ts` | with the lamp's liquids: cold wax rests at the bottom; wax lighter than the liquid rises out of the pool, and does not touch the side walls when the liquid wets the glass |
 
 The solver tests keep liquid-sim's water and oil (`tests/shared/reference.ts`), so the reused

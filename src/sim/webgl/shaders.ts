@@ -115,7 +115,97 @@ void main(){
 }`;
 };
 
+// ---------- heat ----------
+// Temperature is carried by the same face velocities, in the same two directional sweeps as the
+// interface, in conservative form: T += (flux in - flux out) + T_start·(du/dx)·dt. As in the VOF
+// update, the last (dilation) term uses the value from the start of the step, so a uniform T stays
+// exactly uniform and the sum of T over the grid is conserved over the two sweeps. The face value
+// is the upwind value plus a van Leer limited slope (second order where T is smooth, no new
+// extremes at fronts).
+const heatAdvectKernel = (axis: Axis) => {
+  const e = axis === 'x' ? 'ivec2(1,0)' : 'ivec2(0,1)', along = axis;
+  return HEADER + `
+uniform sampler2D tT, tTstart, tVel; uniform float dt;
+float faceFlux(ivec2 f){                                     // through the face below / left of cell f
+  if (f.${along}==0 || f.${along}==N.${along}) return 0.0;      // walls
+  float u = texelFetch(tVel,f,0).r, cr = u*dt/h;
+  bool pos = u > 0.0;
+  float Tu = cellAt(tT, pos ? f-${e} : f), Td = cellAt(tT, pos ? f : f-${e}), Tuu = cellAt(tT, pos ? f-2*${e} : f+${e});
+  float dd = Td - Tu, du = Tu - Tuu;
+  float slope = du*dd > 0.0 ? 2.0*du*dd/(du+dd) : 0.0;     // van Leer limiter
+  return cr*(Tu + 0.5*(1.0-abs(cr))*slope);
+}
+void main(){
+  ivec2 c = ivec2(gl_FragCoord.xy);
+  float du = texelFetch(tVel,c+${e},0).r - texelFetch(tVel,c,0).r;
+  float dT = faceFlux(c) - faceFlux(c+${e}) + texelFetch(tTstart,c,0).r*du*dt/h;
+  o = vec4(texelFetch(tT,c,0).r + dT,0,0,0);
+}`;
+};
+
+// Heat sources and losses at the edges of the grid (W/m² through each boundary face):
+//   bottom: the bulb, q0·exp(-(x - L/2)²/2s²) into the liquid;
+//   sides:  hWall (plus hFan in the top third) times (T - Troom), none below baseY (inside the base);
+//   top:    the cap, hCap + hFan.
+// The wall sits half a cell from the cell centre, so the loss uses the conduction across that
+// half cell in series with the outside coefficient: q = hc(T - Troom)/(1 + hc·h/2k).
+const HEAT = `
+uniform float Troom, q0, lampS, baseY, hWall, hCap, hFan, k1, k2, rc1, rc2;
+float cellK(float F){ F = clamp(F,0.0,1.0); return F*k1 + (1.0-F)*k2; }
+float cellRC(float F){ F = clamp(F,0.0,1.0); return F*rc1 + (1.0-F)*rc2; }
+float robin(float hc, float T, float k){ return hc*(T - Troom)/(1.0 + 0.5*hc*h/k); }
+float heatLoss(ivec2 c, float T, float k){
+  float y = (float(c.y)+0.5)*h, Hs = float(N.y)*h;
+  float hw = y < baseY ? 0.0 : hWall + (y > Hs*2.0/3.0 ? hFan : 0.0);
+  float s = 0.0;
+  if (c.x == 0) s += robin(hw,T,k);
+  if (c.x == N.x-1) s += robin(hw,T,k);
+  if (c.y == N.y-1) s += robin(hCap+hFan,T,k);
+  return s;
+}
+float lampFlux(ivec2 c){
+  if (c.y != 0) return 0.0;
+  float x = (float(c.x)+0.5)*h - 0.5*float(N.x)*h;
+  return q0*exp(-x*x/(2.0*lampS*lampS));
+}
+`;
+
 export const SHADERS: Record<string, string> = {
+  heatAdvectX: heatAdvectKernel('x'),
+  heatAdvectY: heatAdvectKernel('y'),
+
+  // Explicit conduction with the heat sources and losses:
+  //   ρc·(T_new - T)/dt = Σ_faces k_f (T_nb - T)/h² + (lamp - loss)/h
+  // k_f is the harmonic mean of the two cells' conductivities (series resistances), so heat
+  // crosses the wax–liquid boundary at the right rate.
+  heatDiffuse: HEADER + HEAT + `
+uniform sampler2D tT, tF; uniform float dt;
+float kAt(ivec2 c){ return cellK(cellAt(tF,c)); }
+void main(){
+  ivec2 c = ivec2(gl_FragCoord.xy);
+  float T = texelFetch(tT,c,0).r, F = texelFetch(tF,c,0).r, k = cellK(F);
+  float s = 0.0;
+  ivec2 nb[4] = ivec2[4](ivec2(-1,0), ivec2(1,0), ivec2(0,-1), ivec2(0,1));
+  for (int q=0; q<4; q++){
+    ivec2 n = c + nb[q];
+    if (any(lessThan(n, ivec2(0))) || any(greaterThanEqual(n, N))) continue;   // boundary: below
+    float kn = kAt(n);
+    s += 2.0*k*kn/(k+kn)*(cellAt(tT,n) - T)/(h*h);
+  }
+  s += (lampFlux(c) - heatLoss(c,T,k))/h;
+  o = vec4(T + dt*s/cellRC(F),0,0,0);
+}`,
+
+  // Per cell: (heat stored above room temperature (J/m), heat lost through its walls (W/m), T, -T),
+  // summed (x, y) / maximised (z, w) by the reduce kernel.
+  heatStats: HEADER + HEAT + `
+uniform sampler2D tT, tF;
+void main(){
+  ivec2 c = ivec2(gl_FragCoord.xy);
+  float T = texelFetch(tT,c,0).r, F = texelFetch(tF,c,0).r;
+  o = vec4(cellRC(F)*(T - Troom)*h*h, heatLoss(c,T,cellK(F))*h, T, -T);
+}`,
+
   fluxX: fluxKernel('x'),
   fluxY: fluxKernel('y'),
   updateX: updateKernel('x'),
@@ -406,7 +496,8 @@ uniform sampler2D tIn; void main(){ o = texelFetch(tIn, ivec2(gl_FragCoord.xy), 
 // mode 0: liquids; 1: vorticity overlay; 2: speed overlay.
 SHADERS.render = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
-uniform sampler2D tF, tU, tV; uniform ivec2 N; uniform float h, L, Hs;
+uniform sampler2D tF, tU, tV, tT; uniform ivec2 N; uniform float h, L, Hs;
+uniform vec2 tRange;                    // temperatures at the two ends of the heat colour scale (°C)
 uniform vec2 res; uniform vec4 view;    // view = (x0, y0, metres per pixel, -)
 uniform float X, th; uniform vec2 pivot; uniform int mode; uniform float wall;
 out vec4 o;
@@ -415,6 +506,17 @@ float Fbilinear(vec2 p){ vec2 q = p/h - 0.5; ivec2 i = ivec2(floor(q)); vec2 f =
   return mix(mix(F(i),F(i+ivec2(1,0)),f.x), mix(F(i+ivec2(0,1)),F(i+ivec2(1,1)),f.x), f.y); }
 float U(ivec2 c){ c = clamp(c, ivec2(0), ivec2(N.x, N.y-1)); return texelFetch(tU,c,0).r; }
 float V(ivec2 c){ c = clamp(c, ivec2(0), ivec2(N.x-1, N.y)); return texelFetch(tV,c,0).r; }
+float Tc(ivec2 c){ c = clamp(c, ivec2(0), N-1); return texelFetch(tT,c,0).r; }
+float Tbilinear(vec2 p){ vec2 q = p/h - 0.5; ivec2 i = ivec2(floor(q)); vec2 f = q - vec2(i);
+  return mix(mix(Tc(i),Tc(i+ivec2(1,0)),f.x), mix(Tc(i+ivec2(0,1)),Tc(i+ivec2(1,1)),f.x), f.y); }
+// "inferno"-like colour scale, t in [0, 1] (polynomial fit to matplotlib's map)
+vec3 heatColour(float t){
+  t = clamp(t, 0.0, 1.0);
+  const vec3 c0 = vec3(0.000218,0.001651,-0.019480), c1 = vec3(0.106513,0.563956,3.932712), c2 = vec3(11.602493,-3.972854,-15.942394);
+  const vec3 c3 = vec3(-41.703996,17.436398,44.354145), c4 = vec3(77.162935,-33.402359,-81.807311), c5 = vec3(-71.319428,32.626064,73.209519);
+  const vec3 c6 = vec3(25.131126,-12.242669,-23.070325);
+  return clamp(c0+t*(c1+t*(c2+t*(c3+t*(c4+t*(c5+t*c6))))), 0.0, 1.0);
+}
 void main(){
   vec2 w = view.xy + gl_FragCoord.xy*view.z;            // lab coordinates (m), origin = container centre
   vec2 d = w - vec2(X, 0.0);
@@ -439,7 +541,14 @@ void main(){
   float rim = 1.0 - smoothstep(0.5, 3.5, abs(f-0.5)/fw);
   col = mix(col, vec3(1.0,0.72,0.38), 0.45*rim*a);       // lighter rim where the wax is thin
   col = mix(col, vec3(0.16,0.05,0.08), 0.6*edge);        // thin dark boundary
-  if (mode > 0) {
+  if (mode == 3) {
+    // temperature, with isotherms every 5 °C and the wax outline
+    float T = Tbilinear(b);
+    col = heatColour((T - tRange.x)/(tRange.y - tRange.x));
+    float iso = abs(fract((T - tRange.x)/5.0 + 0.5) - 0.5)*5.0/max(fwidth(T), 1e-6);
+    col = mix(col, vec3(1.0), 0.25*(1.0 - smoothstep(0.5, 1.5, iso)));
+    col = mix(col, vec3(0.75,0.95,1.0), 0.8*edge);
+  } else if (mode > 0) {
     ivec2 k = ivec2(floor(b/h + 0.5));
     float vort = ((V(k) - V(k-ivec2(1,0))) - (U(k) - U(k-ivec2(0,1))))/h;
     ivec2 ic = ivec2(floor(b/h));

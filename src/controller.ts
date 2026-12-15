@@ -3,7 +3,7 @@
 // The Vue components only read `settings` / `hud` and call the methods.
 
 import { nextTick, reactive, watch } from 'vue';
-import { DEFAULTS, WebGLSim, WebGPUSim, timeStepLimits, type Solver, type SimParams, type ViewMode } from './sim';
+import { DEFAULTS, WebGLSim, WebGPUSim, heatInput, timeStepLimits, type Solver, type SimParams, type ViewMode } from './sim';
 
 export type PresetName = 'cold' | 'light';
 
@@ -24,6 +24,8 @@ export const settings = reactive({
   preset: 'light' as PresetName,
   rho1: DEFAULTS.rho1, mu1: DEFAULTS.mu1, rho2: DEFAULTS.rho2, mu2: DEFAULTS.mu2, sigma: DEFAULTS.sigma,
   wetting: DEFAULTS.wetting,
+  /** heat: bulb power (W), room temperature (°C), extra cooling at the top (W/m²·K) */
+  lampPower: DEFAULTS.lampPower, Troom: DEFAULTS.Troom, hFan: DEFAULTS.hFan,
   L: DEFAULTS.L, H: DEFAULTS.H, nx: DEFAULTS.nx,
   /** wax pool depth as a fraction of the height, and a small ripple on it to seed instabilities (m) */
   initLevel: DEFAULTS.initLevel, initWaveAmp: -0.002,
@@ -37,6 +39,8 @@ export const settings = reactive({
 /** Read-outs under the simulation. */
 export const hud = reactive({
   time: 0, waxDrift: 0, liquidDrift: 0, maxSpeed: 0,
+  /** heat in from the bulb and out through the walls (W/m), stored above room temperature (kJ/m), hottest and coldest (°C) */
+  heatIn: 0, heatOut: 0, heatStored: 0, Tmax: 0, Tmin: 0,
   speedRatio: 1, fps: 0, stepsPerFrame: 0,
   /** last time step (s) and the limit that set it */
   dt: 0, dtLimit: '–',
@@ -59,6 +63,7 @@ function liveParams(): Partial<SimParams> {
   return {
     rho1: settings.rho1, mu1: settings.mu1, rho2: settings.rho2, mu2: settings.mu2, sigma: settings.sigma,
     wetting: settings.wetting, cfl: settings.cfl, capf: settings.capf,
+    lampPower: settings.lampPower, Troom: settings.Troom, hFan: settings.hFan,
   };
 }
 /** All parameters; container size, resolution and the initial state need a reset. */
@@ -67,6 +72,7 @@ function allParams(): Partial<SimParams> {
   const coarse = Number(new URLSearchParams(location.search).get('coarse'));
   return {
     ...liveParams(), ...(coarse > 0 ? { coarseCells: coarse } : {}), L: settings.L, H: settings.H, nx: settings.nx,
+    Tinit: settings.Troom,   // the lamp starts cold, at room temperature
     init: 'flat', initLevel: settings.initLevel, initTilt: 0, initWaveAmp: settings.initWaveAmp, initWaveMode: 2,   // -cos(2πx/L): one crest, in the middle
   };
 }
@@ -88,7 +94,8 @@ export function applyPreset(name: PresetName): void {
   restart();
 }
 
-watch(() => [settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.wetting, settings.cfl, settings.capf], applyLive);
+watch(() => [settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.wetting, settings.cfl, settings.capf,
+  settings.lampPower, settings.Troom, settings.hFan], applyLive);
 watch(() => [settings.L, settings.H, settings.nx, settings.initLevel], (now, before) => {
   if (now.every((v, i) => v === before[i])) return;
   restart();
@@ -140,6 +147,9 @@ function fitCanvas(): void {
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
 }
 
+/** Temperatures at the ends of the heat view's colour scale (°C). */
+export const HEAT_SCALE: [number, number] = [20, 70];
+
 /** Scale so the container fits the canvas, centred. */
 function draw(s: Solver): void {
   fitCanvas();
@@ -147,7 +157,7 @@ function draw(s: Solver): void {
   const scale = Math.max((s.p.L + 2 * margin) / canvas.width, (s.Hs + 2 * margin) / canvas.height);   // metres per pixel
   s.render({
     res: [canvas.width, canvas.height], view: [-canvas.width * scale / 2, -canvas.height * scale / 2, scale],
-    mode: settings.view, wall: Math.max(3 * scale, 0.02 * s.p.L),
+    mode: settings.view, wall: Math.max(3 * scale, 0.02 * s.p.L), tRange: HEAT_SCALE,
   });
 }
 
@@ -165,8 +175,10 @@ function publishStats(s: Solver, now: number): void {
   hud.maxSpeed = st.umax;
   hud.dt = s.dtLast;
   // the tightest limit (steps are a little shorter: a frame's time is split into equal steps)
-  const l = timeStepLimits(s.p, s.h, st.umax), m = Math.min(l.capillary, l.viscous, l.advective);
-  hud.dtLimit = m === l.advective ? 'flow speed (CFL)' : m === l.capillary ? 'capillary' : 'viscous';
+  const l = timeStepLimits(s.p, s.h, st.umax), m = Math.min(l.capillary, l.viscous, l.thermal, l.advective);
+  hud.dtLimit = m === l.advective ? 'flow speed (CFL)' : m === l.capillary ? 'capillary' : m === l.viscous ? 'viscous' : 'heat conduction';
+  hud.heatIn = heatInput(s.p); hud.heatOut = st.heatLoss; hud.heatStored = st.heat / 1000;
+  hud.Tmax = st.Tmax; hud.Tmin = st.Tmin;
   hud.stepsPerFrame = settings.running ? loop.stepsAvg : 0;
   hud.speedRatio = loop.speedAvg;
 }

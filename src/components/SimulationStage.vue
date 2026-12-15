@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The simulation canvas, the full-screen button and the read-outs underneath.
 import { computed, onMounted, ref } from 'vue';
-import { hud, settings, start } from '../controller';
+import { HEAT_SCALE, hud, settings, start } from '../controller';
 import { useFullScreen } from '../composables/useFullScreen';
 
 const stage = ref<HTMLElement | null>(null);
@@ -18,6 +18,9 @@ const exp = (x: number) => x.toExponential(1);
   <div id="stage" ref="stage" :class="{ pfs: fillingWindow }">
     <canvas :key="hud.canvasKey" ref="canvas" aria-label="Simulation of wax in a liquid inside a lava lamp"></canvas>
     <div v-if="hud.error" class="error">{{ hud.error }}</div>
+    <div v-if="settings.view === 3" class="legend" aria-label="Heat colour scale">
+      <span>{{ HEAT_SCALE[0] }} °C</span><i></i><span>{{ HEAT_SCALE[1] }} °C</span>
+    </div>
     <div id="stagebtns">
       <button id="fs" title="Full screen (F)" @click="toggle">{{ fullLabel }}</button>
     </div>
@@ -26,6 +29,9 @@ const exp = (x: number) => x.toExponential(1);
       <span>wax volume drift <b>{{ exp(hud.waxDrift) }}</b></span>
       <span>liquid volume drift <b>{{ exp(hud.liquidDrift) }}</b></span>
       <span>max speed <b>{{ (hud.maxSpeed * 1000).toFixed(1) }} mm/s</b></span>
+      <span>temperature <b>{{ hud.Tmin.toFixed(1) }}–{{ hud.Tmax.toFixed(1) }} °C</b></span>
+      <span>heat in / out <b>{{ hud.heatIn.toFixed(0) }} / {{ hud.heatOut.toFixed(1) }} W/m</b></span>
+      <span>heat stored <b>{{ hud.heatStored.toFixed(1) }} kJ/m</b></span>
       <span>speed vs real time <b>{{ settings.running ? hud.speedRatio.toFixed(2) + '×' : 'paused' }}</b></span>
       <span>fps <b>{{ hud.fps.toFixed(0) }}</b></span>
       <span>steps/frame <b>{{ hud.stepsPerFrame.toFixed(1) }}</b></span>

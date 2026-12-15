@@ -8,7 +8,7 @@ import SegmentedControl from './SegmentedControl.vue';
 
 const presets = Object.entries(PRESETS) as [PresetName, (typeof PRESETS)[PresetName]][];
 const views: { value: ViewMode; label: string }[] = [
-  { value: 0, label: 'Liquids' }, { value: 1, label: 'Vorticity' }, { value: 2, label: 'Speed' },
+  { value: 0, label: 'Liquids' }, { value: 3, label: 'Heat' }, { value: 1, label: 'Vorticity' }, { value: 2, label: 'Speed' },
 ];
 const resolutions = [
   { value: 64, label: 'Fast (64 cells across)' },
@@ -62,6 +62,18 @@ function copyProfile() {
       <p class="note">
         At 100% the wax never wets the glass and surface tension pulls it off the walls, as in a
         real lamp. At 0% the wax can cling to the glass.
+      </p>
+    </fieldset>
+
+    <fieldset>
+      <legend>Heat</legend>
+      <RangeControl v-model="settings.lampPower" label="Bulb power" :min="0" :max="60" :step="1" :format="v => v.toFixed(0) + ' W'" />
+      <RangeControl v-model="settings.Troom" label="Room temperature" :min="10" :max="35" :step="0.5" :format="v => v.toFixed(1) + ' °C'" />
+      <RangeControl v-model="settings.hFan" label="Extra cooling at the top" :min="0" :max="30" :step="1" :format="v => v.toFixed(0) + ' W/m²K'" />
+      <p class="note">
+        Half of the bulb's power heats the liquid through the bottom. The glass and the cap lose
+        heat to the room; the bottom tenth of the glass sits in the base and loses none. For now
+        temperature does not change the densities, so heat does not yet move the wax.
       </p>
     </fieldset>
 

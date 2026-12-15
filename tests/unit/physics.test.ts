@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULTS, DIRECT_SOLVE_CELLS, advanceBy, bodyForcing, cutVolume, gridLayout, initialVolumeFraction,
-  interfacialOmega, multigridLevels, reductionChain, sorOmega, stableTimeStep, type SimParams,
+  interfacialOmega, multigridLevels, reductionChain, sorOmega, stableTimeStep, timeStepLimits, type SimParams,
 } from '../../src/sim/physics';
 import { WATER_OIL } from '../shared/reference';
 
@@ -183,5 +183,24 @@ describe('lava lamp defaults', () => {
     expect(sum(F) / (g.nx * g.ny)).toBeCloseTo(DEFAULTS.initLevel, 6);
     expect(F[0]).toBe(1);                         // bottom row: wax
     expect(F[F.length - 1]).toBe(0);              // top row: liquid
+  });
+});
+
+describe('heat', () => {
+  it('puts exactly the bulb power times its efficiency, per metre of depth, through the bottom', async () => {
+    const { lampPeakFlux, heatInput } = await import('../../src/sim/physics');
+    const p = { ...DEFAULTS }, g = gridLayout(p), q0 = lampPeakFlux(p, g.nx, g.h), s = p.lampWidth * p.L;
+    let total = 0;
+    for (let i = 0; i < g.nx; i++) total += q0 * Math.exp(-(((i + 0.5) * g.h - p.L / 2) ** 2) / (2 * s * s)) * g.h;
+    expect(total).toBeCloseTo(heatInput(p), 9);
+    expect(heatInput(p)).toBeCloseTo(35 * 0.5 / 0.1, 9);
+  });
+
+  it('limits the time step for explicit conduction', () => {
+    const p = { ...DEFAULTS }, h = 1e-3;
+    const l = timeStepLimits(p, h, 0);
+    const alpha = Math.max(p.k1 / (p.rho1 * p.cp1), p.k2 / (p.rho2 * p.cp2));
+    expect(l.thermal).toBeCloseTo(0.8 * h * h / (4 * alpha), 9);
+    expect(stableTimeStep(p, h, 0)).toBeLessThanOrEqual(l.thermal);
   });
 });
