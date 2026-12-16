@@ -36,7 +36,8 @@ export const PRESETS: Record<PresetName, { label: string; settings?: Partial<Pre
   layers: { label: 'Wax at top and bottom' },
   fast: {
     label: 'Fast lamp (time-lapse)',
-    settings: { thermalSpeedup: 30, realConduction: true, initLevel: 0.06, hCap: 20, hFan: 30, lampPower: 70 },
+    // tuned with the bulb heating the bottom half and the whole top third cooled
+    settings: { thermalSpeedup: 30, realConduction: true, initLevel: 0.06, hCap: 20, hFan: 30, lampPower: 70, heatZone: 0.5, coolZone: 1 / 3, coolWhole: true },
     params: { Tsolid: 35, Tliquid: 42 },
   },
   cold: { label: 'Cold lamp, just switched on' },
@@ -44,12 +45,8 @@ export const PRESETS: Record<PresetName, { label: string; settings?: Partial<Pre
   loaded: { label: 'Loaded settings file' },
 };
 
-/** Controls a preset may set; choosing a preset puts the others back to their defaults. */
-type PresetSettings = Pick<SimParams, 'thermalSpeedup' | 'realConduction' | 'initLevel' | 'hWall' | 'hCap' | 'hFan' | 'lampPower'>;
-const PRESET_DEFAULTS: PresetSettings = {
-  thermalSpeedup: DEFAULTS.thermalSpeedup, realConduction: DEFAULTS.realConduction, initLevel: DEFAULTS.initLevel, hWall: DEFAULTS.hWall, hCap: DEFAULTS.hCap,
-  hFan: DEFAULTS.hFan, lampPower: DEFAULTS.lampPower,
-};
+/** Controls a preset may set; choosing a preset puts every control back to its default first. */
+type PresetSettings = Pick<SimParams, 'thermalSpeedup' | 'realConduction' | 'initLevel' | 'hWall' | 'hCap' | 'hFan' | 'lampPower' | 'heatZone' | 'coolZone' | 'coolWhole'>;
 
 /** Parameters without a control that a preset may change; the others use the defaults. */
 type PresetParams = Pick<SimParams, 'Tsolid' | 'Tliquid'>;
@@ -182,9 +179,10 @@ export function applyPreset(name: PresetName): void {
   if (file) { useSettings(file, name); return; }
   settings.preset = name;
   loadingSnapshot = true;   // the settings below change with the preset, then one restart
-  if (fileParams) Object.assign(settings, controlsFor(DEFAULTS));   // leaving a settings file: back to the defaults
   fileParams = null;
-  Object.assign(settings, PRESET_DEFAULTS, PRESETS[name].settings);
+  // every control back to its default, then the preset's own values: nothing carries over from
+  // the previous start, a settings file or slider changes
+  Object.assign(settings, controlsFor(DEFAULTS), { initWaveAmp: 0 }, PRESETS[name].settings);
   nextTick(() => { loadingSnapshot = false; });
   restart();
 }
@@ -371,7 +369,7 @@ function fitCanvas(): void {
 }
 
 /** Temperatures at the ends of the heat view's colour scale (°C). */
-export const HEAT_SCALE: [number, number] = [20, 70];
+export const HEAT_SCALE: [number, number] = [40, 60];
 
 /** Scale so the container fits the canvas, centred. */
 function draw(s: Solver): void {
