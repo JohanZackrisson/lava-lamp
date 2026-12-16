@@ -20,7 +20,8 @@ export function serializeSettings(p: Partial<SimParams>, name: string, notes?: s
 
 /**
  * Reads a settings file. Unknown keys and values of the wrong type are dropped, so a parameter
- * the file does not give keeps its default.
+ * the file does not give keeps its default, except the ones added after the first files were
+ * written (zones, film on the glass, blobs): a file without them gets the behaviour it was saved with.
  */
 export function parseSettings(text: string | object): LampSettings {
   const o = (typeof text === 'string' ? JSON.parse(text) : text) as Record<string, unknown>;
@@ -32,5 +33,14 @@ export function parseSettings(text: string | object): LampSettings {
     const d = (DEFAULTS as unknown as Record<string, unknown>)[k];
     if (d === undefined ? typeof v === 'number' : typeof v === typeof d) params[k] = v;
   }
-  return { name: typeof o.name === 'string' ? o.name : 'Settings', notes: typeof o.notes === 'string' ? o.notes : undefined, params: params as Partial<SimParams> };
+  // A lamp saved before a parameter existed behaved as that parameter's "off" value, not
+  // its later default: give those back, so an old file runs as it did when it was saved.
+  const p = params as Partial<SimParams>;
+  if (Object.keys(p).length) {
+    if (p.heatZone === undefined) p.heatZone = p.baseCover ?? DEFAULTS.baseCover;   // heat in through the base only
+    if (p.coolWhole === undefined) p.coolWhole = false;                              // cooling through the glass and the cap
+    if (p.wallFilm === undefined) p.wallFilm = 0;                                    // no liquid film held on the glass
+    if (p.filmDrainage === undefined) p.filmDrainage = 0;                            // the wax as one field
+  }
+  return { name: typeof o.name === 'string' ? o.name : 'Settings', notes: typeof o.notes === 'string' ? o.notes : undefined, params: p };
 }
