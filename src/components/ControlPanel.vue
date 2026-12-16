@@ -13,11 +13,9 @@ const presets = Object.entries(PRESETS) as [PresetName, (typeof PRESETS)[PresetN
 const views: { value: ViewMode; label: string }[] = [
   { value: 0, label: 'Liquids' }, { value: 3, label: 'Heat' }, { value: 1, label: 'Vorticity' }, { value: 2, label: 'Speed' },
 ];
+// cells across; the note under the buttons says what each costs
 const resolutions = [
-  { value: 64, label: 'Fast (64 cells across)' },
-  { value: 128, label: 'Detailed (128)' },
-  { value: 192, label: 'Fine (192)' },
-  { value: 256, label: 'Very fine (256, needs a strong GPU)' },
+  { value: 64, label: '64' }, { value: 128, label: '128' }, { value: 192, label: '192' }, { value: 256, label: '256' },
 ];
 
 // viscosities are shown and set in mPa·s
@@ -191,11 +189,9 @@ function copyProfile() {
       <legend>Container (resets)</legend>
       <RangeControl v-model="settings.L" label="Width" :min="0.05" :max="0.2" :step="0.005" :format="v => (v * 100).toFixed(1) + ' cm'" lazy />
       <RangeControl v-model="settings.H" label="Height" :min="0.1" :max="0.5" :step="0.01" :format="v => (v * 100).toFixed(0) + ' cm'" lazy />
-      <label>Resolution
-        <select v-model.number="settings.nx" style="grid-column:1/-1">
-          <option v-for="r in resolutions" :key="r.value" :value="r.value">{{ r.label }}</option>
-        </select>
-      </label>
+      <!-- buttons, not a dropdown: in Firefox the dropdown down here did not take a choice -->
+      <p class="note">Resolution, in cells across: 64 is fast, 256 needs a strong GPU.</p>
+      <SegmentedControl v-model="settings.nx" :options="resolutions" label="Resolution" />
     </fieldset>
 
     <fieldset>
