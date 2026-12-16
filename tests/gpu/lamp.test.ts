@@ -2,9 +2,10 @@
 // the liquid (as warm wax is) breaks out of the pool and rises, without clinging to the glass.
 import { describe, expect, it } from 'vitest';
 import { DEFAULTS } from '../../src/sim';
+import { PREVIOUS_DEFAULTS } from '../shared/reference';
 import { engines, field } from './engines';
 
-const lamp = { ...DEFAULTS, nx: 64 };
+const lamp = { ...DEFAULTS, ...PREVIOUS_DEFAULTS, nx: 64 };   // a pool 15% deep: the wall check starts above it
 
 /** Height of the highest cell that is mostly wax (m). */
 async function waxTop(sim: Awaited<ReturnType<(typeof engines)[number]['make']>>): Promise<number> {
