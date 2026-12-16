@@ -43,8 +43,8 @@ Milestones 1, 3 and 4 of 6 (see the build plan in docs/PLAN.md) are done:
   The bulb heats the bottom tenth of the lamp through its volume and the fan and cap cool the
   top 15% through its volume (both zones adjustable, with the same totals); the side glass
   loses nothing by default, and the panel shows where the lamp settles. The defaults (from
-  Zeta's lamp at 64 s): a pool 30% of the height, heat moving 20× faster with conduction kept
-  real, surfactant 0.1 (films between blobs drain 3.6× slower than clean ones), pockets and
+  Zeta's lamp at 64 s): a pool 30% of the height, heat at its real speed (no time-lapse;
+  set one with the slider), surfactant 0.1 (films between blobs drain 3.6× slower than clean ones), pockets and
   specks under 9 cells removed. Still to come: the coil, and blobs that bounce.
 
 Milestone 2, the lamp-shaped bottle, is parked: the first attempt (cells outside the glass made

@@ -171,7 +171,7 @@ export const DEFAULTS: SimParams = {
   sigmaSlope: 0.01,            // 1% per K: 1e-4 N/m per K, typical of oil–water interfaces
   cp1: 2500, cp2: 3800,        // paraffin 2.1–2.9 J/g·K; water with 30% glycol (estimate)
   k1: 0.2, k2: 0.5,            // estimates
-  thermalSpeedup: 20, realConduction: true,   // heat moves 20× faster, conduction kept at its real rate
+  thermalSpeedup: 1, realConduction: true,    // real time by default; with a time-lapse, conduction stays at its real rate
   lampPower: 35, lampEff: 0.5, lampWidth: 10,     // 35 W bulb (Mathmos Astro), half of it into the liquid, evenly over the base
   hWall: 0,                    // the side glass alone: 1/(1/8 W/m²K air + 3 mm glass / 1.1 W/m·K) = 7.8; off by default
   hCap: 52, hFan: 0,           // the top: chosen so the lamp still settles near 55 °C with the side glass off
