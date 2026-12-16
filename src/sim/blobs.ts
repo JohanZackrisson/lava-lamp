@@ -36,6 +36,8 @@ export interface BlobCounts {
   bounces: number; merges: number; forced: number;
   /** contacts under way now, and the longest one's time so far against its merge time (s) */
   contacts: number; longest: number; longestNeeds: number;
+  /** pockets of liquid inside the wax filled, and specks of wax taken out, so far (inclusions.ts) */
+  bubbles: number; specks: number;
 }
 
 /**
@@ -61,7 +63,7 @@ export function mergeTime(p: SimParams, T: number): number {
 interface Blob { colour: number; cells: number[]; volume: number }
 
 export class BlobTracker {
-  counts: BlobCounts = { blobs: 0, bounces: 0, merges: 0, forced: 0, contacts: 0, longest: 0, longestNeeds: 0 };
+  counts: BlobCounts = { blobs: 0, bounces: 0, merges: 0, forced: 0, contacts: 0, longest: 0, longestNeeds: 0, bubbles: 0, specks: 0 };
   /** colours that hold any wax (the solver skips the others) */
   active: boolean[] = [true, false, false, false];
   /** contact time so far (s) for each pair of touching colours, "k,j" with k < j */

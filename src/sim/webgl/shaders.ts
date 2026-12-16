@@ -1,7 +1,7 @@
 // GLSL fragment shaders of the WebGL2 solver. Each one computes one output texture
 // (one value per pixel = per grid cell or face). See solver.ts for the order they run in.
 
-import { DIRECT_SOLVE_CELLS } from '../physics';
+import { DIRECT_SOLVE_CELLS, SMALL_BODY } from '../physics';
 
 type Axis = 'x' | 'y';
 
@@ -251,7 +251,9 @@ void main(){
   // columns and differentiate. Where the column does not span the interface cleanly, fall back to
   // the divergence of normals at the cell corners (flagged by K.z = 0 and replaced in curvatureFill).
   curvature: HEADER + `
+#define SMALL ${SMALL_BODY}
 uniform sampler2D tF;
+uniform sampler2D tFt;   // the total wax fraction (all colours; tF itself without blobs)
 uniform float wetting;
 // Cells beyond the walls hold liquid in proportion to the wetting (0: a copy of the cell inside,
 // so the surface meets the wall at 90°; 1: all liquid, so it meets the wall at 180° and wax is
@@ -261,11 +263,40 @@ float Fc(ivec2 c){
   bool inside = all(greaterThanEqual(c, ivec2(0))) && all(lessThan(c, N));
   return inside ? f : f*(1.0-wetting);
 }
+float Ftot(ivec2 c){
+  float f = clamp(cellAt(tFt,c),0.0,1.0);
+  bool inside = all(greaterThanEqual(c, ivec2(0))) && all(lessThan(c, N));
+  return inside ? f : f*(1.0-wetting);
+}
 void main(){
   ivec2 c = ivec2(gl_FragCoord.xy);
   float fmin = 1.0, fmax = 0.0;
   for (int dy=-1; dy<=1; dy++) for (int dx=-1; dx<=1; dx++){ float f = Fc(c+ivec2(dx,dy)); fmin=min(fmin,f); fmax=max(fmax,f); }
   if (fmax - fmin < 1e-4) { o = vec4(0); return; }            // no interface nearby
+  // A body too small for height functions (a drop of wax with only liquid around it, or a pocket
+  // of liquid inside wax of this field, that fits within SMALL cells of this one: the window's
+  // rim is all liquid, counting every colour, or all this field's wax): the curvature of the
+  // circle of the same area, 1/R with R = sqrt(A/π). Where another colour's wax is in the window
+  // (a blob touching another, or a hole in a blob that another fills) the height functions stay.
+  float rmin = 1.0, rmax = 0.0;
+  for (int d=-SMALL; d<=SMALL; d++){
+    float a = Ftot(c+ivec2(d,-SMALL)), b = Ftot(c+ivec2(d,SMALL)), e = Ftot(c+ivec2(-SMALL,d)), w = Ftot(c+ivec2(SMALL,d));
+    float ka = Fc(c+ivec2(d,-SMALL)), kb = Fc(c+ivec2(d,SMALL)), ke = Fc(c+ivec2(-SMALL,d)), kw = Fc(c+ivec2(SMALL,d));
+    rmin = min(rmin, min(min(ka,kb), min(ke,kw))); rmax = max(rmax, max(max(a,b), max(e,w)));
+  }
+  if (rmax < 0.02 || rmin > 0.98) {
+    float A = 0.0, other = 0.0;                                 // other: wax of other colours in the window
+    for (int dy=-SMALL+1; dy<SMALL; dy++) for (int dx=-SMALL+1; dx<SMALL; dx++){
+      ivec2 q = c+ivec2(dx,dy);
+      if (all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, N))) {
+        float f = Fc(q);
+        A += rmax < 0.02 ? f : 1.0-f;
+        other += max(Ftot(q)-f, 0.0);
+      }
+    }
+    // at most 1/h, as below: a faint remnant (A ≪ 1) must not get a huge curvature
+    if (A > 0.5 && other < 0.02) { o = vec4(clamp((rmax < 0.02 ? 1.0 : -1.0)/(h*sqrt(A/3.14159265)), -1.0/h, 1.0/h), 1.0, 1.0, 0); return; }
+  }
   float gx = (Fc(c+ivec2(1,1))+2.0*Fc(c+ivec2(1,0))+Fc(c+ivec2(1,-1))) - (Fc(c+ivec2(-1,1))+2.0*Fc(c+ivec2(-1,0))+Fc(c+ivec2(-1,-1)));
   float gy = (Fc(c+ivec2(1,1))+2.0*Fc(c+ivec2(0,1))+Fc(c+ivec2(-1,1))) - (Fc(c+ivec2(1,-1))+2.0*Fc(c+ivec2(0,-1))+Fc(c+ivec2(-1,-1)));
   bool vertical = abs(gy) >= abs(gx);                         // interface closer to horizontal: use columns

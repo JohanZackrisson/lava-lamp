@@ -41,6 +41,13 @@ export interface SimParams {
   surfactant: number;
   /** how often the blobs are sorted out (s of simulated time) */
   blobEvery: number;
+  /**
+   * The smallest pocket of liquid inside the wax, and the smallest speck of wax in the liquid,
+   * that is kept (cells of volume; see inclusions.ts). Smaller ones are not resolved by the grid
+   * (their curvature is wrong, so they jitter and stir spurious currents) and are removed every
+   * blobEvery, keeping the volume. 0: none removed.
+   */
+  minBubble: number;
   cfl: number; capf: number; mgCyclesStage1: number; mgCyclesStage2: number;
   preSmooth: number; postSmooth: number; coarseSweeps: number;
   /** WebGPU: the multigrid stops at the first level with at most this many cells (≤ SMALL_SOLVE_CELLS) */
@@ -126,6 +133,13 @@ export interface SimParams {
   noAdvection?: boolean;
 }
 
+/**
+ * Bodies too small for height-function curvature (a drop of wax or a pocket of liquid that fits
+ * within this many cells of an interface cell, so about this many cells across or less) get the
+ * curvature of the circle of the same area instead (both engines' curvature kernels).
+ */
+export const SMALL_BODY = 8;
+
 export const DEFAULTS: SimParams = {
   // container (m): width L, height H, and grid resolution (cells across the width)
   L: 0.1, H: 0.3, nx: 128,
@@ -137,6 +151,7 @@ export const DEFAULTS: SimParams = {
   wetting: 1,                  // the glycol-water liquid wets the glass; the wax does not
   wallFilm: 0.1,               // enough to lift a drop resting against the glass off it in about 2 s
   filmDrainage: 1, surfactant: 0.5, blobEvery: 0.1,
+  minBubble: 9,                // a 3 × 3 cell pocket or speck and smaller is removed
   g: 9.81,
 
   // heat (docs/PLAN.md, "Properties" and "Heat source at the bottom and cooling at the top")

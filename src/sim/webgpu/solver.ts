@@ -13,6 +13,7 @@ import {
 import type { Field, FieldName, PhaseTiming, ProfileResult, RenderView, SimState, SimStats, Solver } from '../types';
 import { KERNELS, RENDER_WGSL, STRUCTS, WORKGROUP, declareBindings } from './kernels';
 import { BLOB_COLOURS, BlobTracker, totalWax, type BlobCounts } from '../blobs';
+import { InclusionRemover } from '../inclusions';
 
 interface Level extends LevelSize {
   phi: GPUBuffer; rhs: GPUBuffer; bx: GPUBuffer; by: GPUBuffer;
@@ -80,6 +81,8 @@ export class WebGPUSim implements Solver {
   C: GPUBuffer[][] = [];
   Ten!: GPUBuffer;
   blobs!: BlobTracker;
+  /** removes pockets and specks too small for the grid (inclusions.ts), in the same rounds */
+  private inclusions!: InclusionRemover;
   private coloursLive = false;
   levels: Level[] = [];
   reduction: ReductionStage[] = [];
@@ -171,6 +174,7 @@ export class WebGPUSim implements Solver {
     this.C = Array.from({ length: BLOB_COLOURS }, () => [B(nx * ny), B(nx * ny), B(nx * ny)]);
     this.Ten = B(2 * (nx + 1) * (ny + 1));
     this.blobs = new BlobTracker(nx, ny);
+    this.inclusions = new InclusionRemover(nx, ny);
     this.P = B(nx * ny);
     const sizes = multigridLevels(nx, ny, h, Math.min(p.coarseCells, SMALL_SOLVE_CELLS));
     this.levels = sizes.map((L, l) => {
@@ -260,7 +264,7 @@ export class WebGPUSim implements Solver {
       copyT: this.bind('copy', { grid, Src: T[1], Dst: T[0] }),
       heatStats: this.bind('heatStats', { grid, params, Ts: T[0], Fs: F[0], Out: H[0].buf }),
       heatReduce: H.slice(1).map((S, i) => this.bind('reduce', { red: S.uniform!, In: H[i].buf, Out: S.buf })),
-      curvature: this.bind('curvature', { grid, params, Fs: Fnew, Kout: this.Kraw }),
+      curvature: this.bind('curvature', { grid, params, Fs: Fnew, Ft: Fnew, Kout: this.Kraw }),
       curvatureFill: this.bind('curvatureFill', { grid, Kin: this.Kraw, Kout: this.K }),
       beta: this.bind('beta', { grid, params, Fs: Fnew, Ts: this.T[1], BetaX: L0.bx, BetaY: L0.by }),
       coarsenBeta: this.levels.slice(1).map((L, i) =>
@@ -288,7 +292,7 @@ export class WebGPUSim implements Solver {
         return {
           sweep: { first: { x: cs('x', Ck[0], Ck[1]), y: cs('y', Ck[0], Ck[1]) }, second: { x: cs('x', Ck[1], Ck[2]), y: cs('y', Ck[1], Ck[2]) } },
           copy: this.bind('copy', { grid, Src: Ck[2], Dst: Ck[0] }),
-          curvature: this.bind('curvature', { grid, params, Fs: Ck[2], Kout: this.Kraw }),
+          curvature: this.bind('curvature', { grid, params, Fs: Ck[2], Ft: F[2], Kout: this.Kraw }),
           curvatureFill: this.bind('curvatureFill', { grid, Kin: this.Kraw, Kout: this.K }),
           tension: [this.variants.redZero, this.variants.red].map(variant =>
             this.bind('tension', { grid, params, variant, Cs: Ck[2], Ks: this.K, Ts: this.T[1], Ten: this.Ten })),
@@ -336,18 +340,29 @@ export class WebGPUSim implements Solver {
     return Promise.all(this.C.map(async b => (await this.readBuffer(b[0])).slice(0, n)));
   }
 
-  /** The blob bookkeeping (blobs.ts) on the current colours; sends changed colours back. Do not step meanwhile. */
+  /**
+   * The blob bookkeeping (blobs.ts) on the current colours, after removing pockets and specks too
+   * small for the grid (inclusions.ts, also with blobs off); sends changed fields back. Do not
+   * step meanwhile.
+   */
   async labelBlobs(elapsed: number): Promise<BlobCounts> {
-    if (!this.blobsOn || !this.coloursLive) return this.blobs.counts;
-    const generation = this.generation;
-    const [C, T] = await Promise.all([this.readColours(), this.readBuffer(this.T[0])]);
+    const blobs = this.blobsOn && this.coloursLive, min = this.p.freezeF ? 0 : this.p.minBubble;
+    if (!blobs && !(min > 0)) return this.blobs.counts;
+    const generation = this.generation, n = this.nx * this.ny;
+    const [C, T] = await Promise.all([
+      blobs ? this.readColours() : this.readBuffer(this.F[0]).then(F => [F.slice(0, n)]),
+      this.readBuffer(this.T[0]).then(T => T.slice(0, n)),
+    ]);
     if (generation !== this.generation) return this.blobs.counts;
-    if (this.blobs.update(C, T, this.p, elapsed, this.umax * this.p.blobEvery / this.h)) {
-      const F = totalWax(C, this.nx * this.ny);
-      this.setColours(C, F);
+    const removed = this.inclusions.update(C, T, min);
+    const sorted = blobs && this.blobs.update(C, T, this.p, elapsed, this.umax * this.p.blobEvery / this.h);
+    if (removed || sorted) {
+      const F = blobs ? totalWax(C, n) : new Float32Array(C[0]);
+      if (blobs) this.setColours(C, F);
       this.dev.queue.writeBuffer(this.F[0], 0, F);
+      if (removed) this.dev.queue.writeBuffer(this.T[0], 0, new Float32Array(T));
     }
-    return this.blobs.counts;
+    return Object.assign(this.blobs.counts, this.inclusions.counts);
   }
   advance(T: number, maxSteps = 64): number { return advanceBy(this, T, maxSteps); }
 

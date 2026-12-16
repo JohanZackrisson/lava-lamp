@@ -4,6 +4,7 @@
 
 import { nextTick, reactive, watch } from 'vue';
 import { DEFAULTS, WebGLSim, WebGPUSim, captureState, crossoverTemperature, waxDensityForCrossover, gridLayout, heatInput, parseSettings, parseState, serializeSettings, serializeState, timeStepLimits, warmEquilibrium, type LampSettings, type Solver, type SimParams, type ViewMode } from './sim';
+import type { BlobCounts } from './sim/blobs';
 import zetaLamp from '../presets/zeta-lamp.json';
 import zetaLampSwapped from '../presets/zeta-lamp-swapped.json';
 import zetaLamp2 from '../presets/zeta-lamp-2.json';
@@ -73,6 +74,8 @@ export const settings = reactive({
   sigmaSlope: DEFAULTS.sigmaSlope,
   /** blobs: film drainage time (s; 0 = the wax is one field) and surfactant (0–1) */
   filmDrainage: DEFAULTS.filmDrainage, surfactant: DEFAULTS.surfactant,
+  /** the smallest pocket of liquid in the wax or speck of wax kept (cells; 0 = all kept) */
+  minBubble: DEFAULTS.minBubble,
   /** buoyancy: expansion of the wax and of the liquid (1/K), and the temperature where their
    *  densities cross (°C); the wax density rho1 follows from these */
   beta1: DEFAULTS.beta1, beta2: DEFAULTS.beta2, crossover: crossoverTemperature(DEFAULTS),
@@ -118,6 +121,8 @@ export const hud = reactive({
   loadedSettings: '',
   /** blobs: their number, bounces, merges and forced merges so far, contacts now */
   blobs: 0, bounces: 0, merges: 0, forced: 0, contacts: 0,
+  /** pockets of liquid inside the wax filled, and specks of wax taken out, so far */
+  bubbles: 0, specks: 0,
 });
 
 let sim: Solver | null = null;      // deliberately not reactive: it holds GPU objects
@@ -130,7 +135,7 @@ let getCanvas: () => HTMLCanvasElement;
 function liveParams(): Partial<SimParams> {
   return {
     rho1: settings.rho1, mu1: settings.mu1, rho2: settings.rho2, mu2: settings.mu2, sigma: settings.sigma, sigmaSlope: settings.sigmaSlope,
-    filmDrainage: settings.filmDrainage, surfactant: settings.surfactant,
+    filmDrainage: settings.filmDrainage, surfactant: settings.surfactant, minBubble: settings.minBubble,
     beta1: settings.beta1, beta2: settings.beta2,
     wetting: settings.wetting, wallFilm: settings.wallFilm, cfl: settings.cfl, capf: settings.capf,
     lampPower: settings.lampPower, Troom: settings.Troom, hWall: settings.hWall, hCap: settings.hCap, hFan: settings.hFan,
@@ -175,7 +180,7 @@ export function restart(): void {
   if (!sim) return;
   sim.reset(allParams());
   loop.lastLabel = 0;
-  Object.assign(hud, { blobs: 0, bounces: 0, merges: 0, forced: 0, contacts: 0 });
+  Object.assign(hud, { blobs: 0, bounces: 0, merges: 0, forced: 0, contacts: 0, bubbles: 0, specks: 0 });
   hud.grid = sim.nx + ' × ' + sim.ny;
   hud.engine = sim.backend === 'webgpu' ? 'WebGPU' : 'WebGL2';
 }
@@ -195,7 +200,7 @@ export function applyPreset(name: PresetName): void {
 /** The controls' values for a set of parameters (the crossover from the densities). */
 function controlsFor(p: SimParams): Partial<typeof settings> {
   return {
-    rho2: p.rho2, mu1: p.mu1, mu2: p.mu2, sigma: p.sigma, sigmaSlope: p.sigmaSlope, filmDrainage: p.filmDrainage ?? DEFAULTS.filmDrainage, surfactant: p.surfactant ?? DEFAULTS.surfactant, wetting: p.wetting, wallFilm: p.wallFilm ?? 0,
+    rho2: p.rho2, mu1: p.mu1, mu2: p.mu2, sigma: p.sigma, sigmaSlope: p.sigmaSlope, filmDrainage: p.filmDrainage ?? DEFAULTS.filmDrainage, surfactant: p.surfactant ?? DEFAULTS.surfactant, minBubble: p.minBubble ?? DEFAULTS.minBubble, wetting: p.wetting, wallFilm: p.wallFilm ?? 0,
     beta1: p.beta1, beta2: p.beta2, crossover: crossoverTemperature(p),
     lampPower: p.lampPower, Troom: p.Troom, hWall: p.hWall, hCap: p.hCap, hFan: p.hFan, L: p.L, H: p.H, nx: p.nx, initLevel: p.initLevel,
     initWaveAmp: p.initWaveAmp ?? 0,
@@ -219,7 +224,7 @@ function useSettings(file: LampSettings, preset: PresetName): void {
 watch(() => [settings.crossover, settings.beta1, settings.beta2, settings.rho2], () => {
   settings.rho1 = waxDensityForCrossover({ ...DEFAULTS, ...settings }, settings.crossover);
 }, { flush: 'sync' });
-watch(() => [settings.beta1, settings.beta2, settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.sigmaSlope, settings.filmDrainage, settings.surfactant, settings.wetting, settings.wallFilm, settings.cfl, settings.capf,
+watch(() => [settings.beta1, settings.beta2, settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.sigmaSlope, settings.filmDrainage, settings.surfactant, settings.minBubble, settings.wetting, settings.wallFilm, settings.cfl, settings.capf,
   settings.lampPower, settings.Troom, settings.hWall, settings.hCap, settings.hFan, settings.thermalSpeedup, settings.realConduction, settings.k1, settings.k2, settings.coolZone, settings.coolWhole, settings.heatZone], applyLive);
 // the heated and cooled zones may not overlap: the one moved last pushes the other back
 watch(() => settings.heatZone, v => { if (v + settings.coolZone > 0.95) settings.coolZone = Math.max(0.05, 0.95 - v); }, { flush: 'sync' });
@@ -318,13 +323,16 @@ const loop = {
   lastLabel: 0, labelling: false,
 };
 
-/** The blob bookkeeping every blobEvery of simulated time. Returns false while it is under way. */
+/**
+ * The blob bookkeeping, and the removal of pockets and specks too small for the grid, every
+ * blobEvery of simulated time. Returns false while it is under way.
+ */
 function sortBlobs(s: Solver): boolean {
   if (loop.labelling) return false;
   if (s.time < loop.lastLabel) loop.lastLabel = s.time;   // a restart
-  if (!s.blobsOn || s.time - loop.lastLabel < s.p.blobEvery - 1e-9) return true;
-  const elapsed = s.time - loop.lastLabel, show = (c: { blobs: number; bounces: number; merges: number; forced: number; contacts: number }) =>
-    Object.assign(hud, { blobs: c.blobs, bounces: c.bounces, merges: c.merges, forced: c.forced, contacts: c.contacts });
+  if ((!s.blobsOn && !(s.p.minBubble > 0)) || s.time - loop.lastLabel < s.p.blobEvery - 1e-9) return true;
+  const elapsed = s.time - loop.lastLabel, show = (c: BlobCounts) =>
+    Object.assign(hud, { blobs: c.blobs, bounces: c.bounces, merges: c.merges, forced: c.forced, contacts: c.contacts, bubbles: c.bubbles, specks: c.specks });
   loop.lastLabel = s.time;
   const r = s.labelBlobs(elapsed);
   if (r instanceof Promise) {

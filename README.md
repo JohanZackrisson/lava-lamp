@@ -174,6 +174,8 @@ results on every machine. Set `HARDWARE_GPU=1` to run them on the graphics card 
 | `tests/gpu/buoyancy.test.ts` | a layer heated from below starts to convect within 5% of the textbook Rayleigh number (1296, fixed flux below, fixed temperature above); a wax blob warmer than 50 °C rises, a cooler one sinks, one at the crossover stays still; a liquid warmer above than below stays at rest |
 | `tests/gpu/melting.test.ts` | solid wax stays in place even when 3% lighter than the liquid, and rises once molten; heating a slab of wax puts every joule into sensible plus latent heat, and without latent heat the same heat makes it far hotter |
 | `tests/gpu/state.test.ts` | a run saved to a snapshot and loaded into a fresh solver carries on exactly as the original |
+| `tests/unit/inclusions.test.ts` | pockets of liquid in the wax and specks of wax below the size are removed with the volume kept (also when the body taking it is small) and no hot spot left; larger ones, the wall film and the film between two blobs are left alone |
+| `tests/gpu/inclusions.test.ts` | a two-cell pocket of liquid inside a resting pool is filled at the next round, with the volume kept and the pool still at rest (blobs on and off); a pocket just above the size is kept and, with the small-body curvature, stays still |
 | `tests/gpu/lamp.test.ts` | with the lamp's liquids: cold wax rests at the bottom; wax lighter than the liquid rises out of the pool, and does not touch the side walls when the liquid wets the glass |
 
 The solver tests keep liquid-sim's water and oil (`tests/shared/reference.ts`), so the reused

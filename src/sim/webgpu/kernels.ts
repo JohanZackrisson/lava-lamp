@@ -1,7 +1,7 @@
 // WGSL compute kernels of the WebGPU solver, plus the drawing shader. Each kernel lists its
 // bindings as [name, kind]; the solver creates bind groups from the same lists by name.
 
-import { SMALL_SOLVE_CELLS } from '../physics';
+import { SMALL_SOLVE_CELLS, SMALL_BODY } from '../physics';
 
 type Axis = 'x' | 'y';
 export type BindingKind = 'grid' | 'params' | 'level' | 'reduce' | 'variant' | 'read' | 'write' | 'read4' | 'write4';
@@ -292,11 +292,18 @@ KERNELS.heatStats = {
 
 // ---------- curvature ----------
 KERNELS.curvature = {
-  bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Kout', 'write4']],
+  bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Ft', 'read'], ['Kout', 'write4']],
   src: CELL_AT + `
 // cells beyond the walls hold liquid in proportion to the wetting (see the WebGL kernel)
 fn Fc(c: vec2i) -> f32 {
   let f = clamp(cellAt(c), 0.0, 1.0);
+  let inside = all(c >= vec2i(0)) && c.x < grid.nx && c.y < grid.ny;
+  return select(f * (1.0 - params.wall.x), f, inside);
+}
+// the total wax fraction (all colours; Fs itself without blobs), the same way
+fn Ftot(c: vec2i) -> f32 {
+  let q = clamp(c, vec2i(0), vec2i(grid.nx - 1, grid.ny - 1));
+  let f = clamp(Ft[q.x + q.y * grid.nx], 0.0, 1.0);
   let inside = all(c >= vec2i(0)) && c.x < grid.nx && c.y < grid.ny;
   return select(f * (1.0 - params.wall.x), f, inside);
 }
@@ -306,6 +313,26 @@ fn Fc(c: vec2i) -> f32 {
   var fmin = 1.0; var fmax = 0.0;
   for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) { let f = Fc(c + vec2i(dx, dy)); fmin = min(fmin, f); fmax = max(fmax, f); } }
   if (fmax - fmin < 1e-4) { Kout[o] = vec4f(0.0); return; }
+  // a body too small for height functions, touching no other wax: the curvature of the circle of its area (see the WebGL kernel)
+  let S = ${SMALL_BODY};
+  var rmin = 1.0; var rmax = 0.0;
+  for (var d = -S; d <= S; d++) {
+    let a = Ftot(c + vec2i(d, -S)); let b = Ftot(c + vec2i(d, S)); let e = Ftot(c + vec2i(-S, d)); let w = Ftot(c + vec2i(S, d));
+    let ka = Fc(c + vec2i(d, -S)); let kb = Fc(c + vec2i(d, S)); let ke = Fc(c + vec2i(-S, d)); let kw = Fc(c + vec2i(S, d));
+    rmin = min(rmin, min(min(ka, kb), min(ke, kw))); rmax = max(rmax, max(max(a, b), max(e, w)));
+  }
+  if (rmax < 0.02 || rmin > 0.98) {
+    var A = 0.0; var other = 0.0;
+    for (var dy = -S + 1; dy < S; dy++) { for (var dx = -S + 1; dx < S; dx++) {
+      let q = c + vec2i(dx, dy);
+      if (all(q >= vec2i(0)) && q.x < nx && q.y < ny) {
+        let f = Fc(q);
+        A += select(1.0 - f, f, rmax < 0.02);
+        other += max(Ftot(q) - f, 0.0);
+      }
+    } }
+    if (A > 0.5 && other < 0.02) { Kout[o] = vec4f(clamp(select(-1.0, 1.0, rmax < 0.02) / (h * sqrt(A / 3.14159265)), -1.0 / h, 1.0 / h), 1.0, 1.0, 0.0); return; }
+  }
   let gx = (Fc(c+vec2i(1,1)) + 2.0*Fc(c+vec2i(1,0)) + Fc(c+vec2i(1,-1))) - (Fc(c+vec2i(-1,1)) + 2.0*Fc(c+vec2i(-1,0)) + Fc(c+vec2i(-1,-1)));
   let gy = (Fc(c+vec2i(1,1)) + 2.0*Fc(c+vec2i(0,1)) + Fc(c+vec2i(-1,1))) - (Fc(c+vec2i(1,-1)) + 2.0*Fc(c+vec2i(0,-1)) + Fc(c+vec2i(-1,-1)));
   let vertical = abs(gy) >= abs(gx);
