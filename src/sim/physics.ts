@@ -136,9 +136,10 @@ export interface SimParams {
 /**
  * Bodies too small for height-function curvature (a drop of wax or a pocket of liquid that fits
  * within this many cells of an interface cell, so about this many cells across or less) get the
- * curvature of the circle of the same area instead (both engines' curvature kernels).
+ * curvature of the circle of the same area instead (both engines' curvature kernels). 10 keeps a
+ * 3 mm water bubble (8 cells across) inside a wax drop still; 8 left it half on each method.
  */
-export const SMALL_BODY = 8;
+export const SMALL_BODY = 10;
 
 export const DEFAULTS: SimParams = {
   // container (m): width L, height H, and grid resolution (cells across the width)

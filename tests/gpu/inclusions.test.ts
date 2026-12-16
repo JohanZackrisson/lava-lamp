@@ -3,7 +3,7 @@
 // stays at rest; left in place, the pocket stirs the pool. A pocket just above the size is kept,
 // and stays still with the small-body curvature (SMALL_BODY).
 import { describe, expect, it } from 'vitest';
-import { captureState, type SimParams } from '../../src/sim';
+import { DEFAULTS, captureState, crossoverTemperature, type SimParams } from '../../src/sim';
 import { engines, field } from './engines';
 
 const pool: Partial<SimParams> = { L: 0.1, H: 0.1, nx: 32, wallFilm: 0, minBubble: 9 };
@@ -52,6 +52,25 @@ describe.each(engines)('$name', ({ make, available }) => {
     for (let k = 0; k < 200; k++) sim.step(0.005);
     expect((await sim.computeStats()).umax).toBeLessThan(2e-6);
     expect(Math.abs(sum(await field(sim, 'F')) - v0) / v0).toBeLessThan(1e-5);
+  });
+
+  it.skipIf(!available)('keeps a 3 mm water bubble inside a wax drop still, with the lamp\'s liquids', async () => {
+    // a wax drop of radius 1.5 cm, at the crossover temperature (no buoyancy), heat off
+    const lamp = { ...DEFAULTS, L: 0.05, H: 0.05, nx: 64, init: 'drop', dropR: 0.015, lampPower: 0, hCap: 0, hWall: 0, hFan: 0 } as SimParams;
+    const sim = await make({ ...lamp, Tinit: crossoverTemperature(lamp), TinitSlope: 0 });
+    const s = await captureState(sim), nx = sim.nx, R = 0.003 / sim.h, cx = nx / 2 + 0.3, cy = sim.ny / 2 - 0.3;
+    for (let j = 0; j < sim.ny; j++) for (let i = 0; i < nx; i++) {
+      let c = 0;
+      for (let a = 0; a < 8; a++) for (let b = 0; b < 8; b++) if ((i + (a + 0.5) / 8 - cx) ** 2 + (j + (b + 0.5) / 8 - cy) ** 2 < R * R) c++;
+      const q = i + j * nx;
+      s.fields.F[q] -= c / 64;
+      if (s.fields.C) s.fields.C[q] -= c / 64;
+    }
+    sim.loadState(s);
+    for (let k = 0; k < 10; k++) { sim.advance(0.1, 100_000); await sim.labelBlobs(0.1); }
+    // the drop itself, nearly filling this small box, keeps a slow flow of about 0.03 mm/s; the
+    // bubble must add no more (rising in a lamp, it stirred at up to 2 mm/s before SMALL_BODY 10)
+    expect((await sim.computeStats()).umax).toBeLessThan(5e-5);
   });
 
   it.skipIf(!available)('without the removal, the same pocket stirs the pool', async () => {
