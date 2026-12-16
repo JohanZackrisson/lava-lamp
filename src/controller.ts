@@ -181,8 +181,10 @@ export function applyPreset(name: PresetName): void {
   loadingSnapshot = true;   // the settings below change with the preset, then one restart
   fileParams = null;
   // every control back to its default, then the preset's own values: nothing carries over from
-  // the previous start, a settings file or slider changes
-  Object.assign(settings, controlsFor(DEFAULTS), { initWaveAmp: 0 }, PRESETS[name].settings);
+  // the previous start, a settings file or slider changes. The container (width, height and
+  // resolution) is the user's choice and stays.
+  const { L, H, nx } = settings;
+  Object.assign(settings, controlsFor(DEFAULTS), { initWaveAmp: 0, L, H, nx }, PRESETS[name].settings);
   nextTick(() => { loadingSnapshot = false; });
   restart();
 }
