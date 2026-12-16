@@ -151,7 +151,7 @@ export const DEFAULTS: SimParams = {
   sigma: 0.010,                // wax–liquid interfacial tension, lowered by surfactant (N/m)
   wetting: 1,                  // the glycol-water liquid wets the glass; the wax does not
   wallFilm: 0.1,               // enough to lift a drop resting against the glass off it in about 2 s
-  filmDrainage: 1, surfactant: 1 / 9, blobEvery: 0.1,   // surfactant 1/9: films drain (1 + 9·s)² = 4× slower than clean
+  filmDrainage: 1, surfactant: 0.1, blobEvery: 0.1,   // surfactant 0.1: films drain 3.6× slower than clean
   minBubble: 9,                // a 3 × 3 cell pocket or speck and smaller is removed
   g: 9.81,
 
