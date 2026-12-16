@@ -14,3 +14,9 @@ export const WATER_OIL: Partial<SimParams> = {
   Tsolid: -100, Tliquid: -99,  // always liquid
   muSlope1: 0, muSlope2: 0, sigmaSlope: 0,   // properties that do not change with temperature
 };
+
+// The lamp defaults before they were changed to Zeta's lamp at 64 s (DEFAULTS in physics.ts): the
+// heat and buoyancy tests were set up and checked with these, so they keep using them.
+export const PREVIOUS_DEFAULTS: Partial<SimParams> = {
+  thermalSpeedup: 1, realConduction: false, heatZone: 0.5, coolZone: 1 / 3, initLevel: 0.15, surfactant: 0.5,
+};

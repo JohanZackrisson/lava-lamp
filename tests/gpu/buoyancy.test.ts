@@ -2,6 +2,7 @@
 // faster, so warm wax rises and cool wax sinks; a liquid heated from below starts to convect at
 // the textbook Rayleigh number; and a stable temperature layering drives no flow.
 import { describe, expect, it } from 'vitest';
+import { PREVIOUS_DEFAULTS } from '../shared/reference';
 import { DEFAULTS, crossoverTemperature, type SimParams, type Solver } from '../../src/sim';
 import { engines, field } from './engines';
 
@@ -14,7 +15,7 @@ async function waxHeight(sim: Solver): Promise<number> {
 }
 
 // no heat in or out: only the temperatures the liquids start with
-const closed: Partial<SimParams> = { ...DEFAULTS, lampPower: 0, hWall: 0, hCap: 0, hFan: 0 };
+const closed: Partial<SimParams> = { ...DEFAULTS, ...PREVIOUS_DEFAULTS, lampPower: 0, hWall: 0, hCap: 0, hFan: 0 };
 const blob: Partial<SimParams> = { ...closed, nx: 64, init: 'drop', dropR: 0.01, Tinit: 50 };
 
 describe.each(engines)('$name', ({ make, available }) => {
@@ -67,7 +68,7 @@ function rayleighBenard(ratio: number): Partial<SimParams> {
   const nu = mu / rho, k = rho * cp * nu, kappa = k / (rho * cp);          // Pr = ν/κ = 1
   const dT = ratio * RA_C * nu * kappa / (DEFAULTS.g * DEFAULTS.beta2 * H ** 3), q = dT * k / H, hCap = 1e5;
   return {
-    ...DEFAULTS, L, H, nx: 64, initLevel: 0, sigma: 0, mu1: mu, k2: k, muSlope2: 0,   // ν fixed, as Ra assumes
+    ...DEFAULTS, ...PREVIOUS_DEFAULTS, L, H, nx: 64, initLevel: 0, sigma: 0, mu1: mu, k2: k, muSlope2: 0,   // ν fixed, as Ra assumes
     lampPower: q * L * L, lampEff: 1, lampWidth: 100,                     // uniform flux q (W/m²) at the bottom
     hWall: 0, hCap, hFan: 0, baseCover: 0, heatZone: 0, coolWhole: false, Troom: 22,
     Tinit: 22 + q / hCap + q * H / k, TinitSlope: -q / k,                 // conduction profile

@@ -2,11 +2,12 @@
 // whole lamp, transport by the flow without new hot or cold spots, and both engines agreeing.
 // Temperature does not yet change the densities, so the flow does not depend on it.
 import { describe, expect, it } from 'vitest';
+import { PREVIOUS_DEFAULTS } from '../shared/reference';
 import { DEFAULTS, heatInput, type SimParams } from '../../src/sim';
 import { engines, field, maxDiff } from './engines';
 
 // liquid only, no flow (g = 0 and no surface tension, so nothing drives one)
-const still: Partial<SimParams> = { ...DEFAULTS, g: 0, sigma: 0, mu1: 1e-6, mu2: 1e-6, freezeF: true };
+const still: Partial<SimParams> = { ...DEFAULTS, ...PREVIOUS_DEFAULTS, g: 0, sigma: 0, mu1: 1e-6, mu2: 1e-6, freezeF: true };
 
 describe.each(engines)('$name', ({ make, available }) => {
   it.skipIf(!available)('conducts to the exact steady profile between a heated bottom and a cooled top', async () => {
@@ -49,7 +50,7 @@ describe.each(engines)('$name', ({ make, available }) => {
   it.skipIf(!available)('carries heat with the rising wax without making new extremes', async () => {
     // molten wax lighter than the liquid rises from the pool while the bulb heats it from below
     // (everything starts at room temperature, 50 °C here, so nothing is lost through the walls at first)
-    const sim = await make({ ...DEFAULTS, nx: 64, rho1: 1022, Tinit: 50, Troom: 50, initWaveAmp: -0.002, initWaveMode: 2, lampPower: 200 });
+    const sim = await make({ ...DEFAULTS, ...PREVIOUS_DEFAULTS, nx: 64, rho1: 1022, Tinit: 50, Troom: 50, initWaveAmp: -0.002, initWaveMode: 2, lampPower: 200 });
     sim.advance(12, 4000);
     const s = await sim.computeStats();
     expect(s.umax).toBeGreaterThan(1e-3);                       // it really is moving
@@ -63,7 +64,7 @@ describe.each(engines)('$name', ({ make, available }) => {
   });
 
   it.skipIf(!available)('keeps a uniform temperature exactly uniform while the wax moves, with no heating', async () => {
-    const sim = await make({ ...DEFAULTS, nx: 64, rho1: 1022, Tinit: 50, Troom: 50, initWaveAmp: -0.002, initWaveMode: 2,
+    const sim = await make({ ...DEFAULTS, ...PREVIOUS_DEFAULTS, nx: 64, rho1: 1022, Tinit: 50, Troom: 50, initWaveAmp: -0.002, initWaveMode: 2,
       lampPower: 0, hWall: 0, hCap: 0 });
     sim.advance(12, 4000);
     const s = await sim.computeStats();
@@ -73,7 +74,7 @@ describe.each(engines)('$name', ({ make, available }) => {
 });
 
 it.skipIf(!engines.every(e => e.available))('WebGL2 and WebGPU give the same temperature field', async () => {
-  const opts = { ...DEFAULTS, nx: 32, rho1: 1022, Tinit: 50, Troom: 50, initWaveAmp: -0.002, initWaveMode: 2, lampPower: 200, wallFilm: 0 };
+  const opts = { ...DEFAULTS, ...PREVIOUS_DEFAULTS, nx: 32, rho1: 1022, Tinit: 50, Troom: 50, initWaveAmp: -0.002, initWaveMode: 2, lampPower: 200, wallFilm: 0 };
   const [gl, gpu] = await Promise.all(engines.map(e => e.make(opts)));
   for (let k = 0; k < 300; k++) { gl.step(0.01); gpu.step(0.01); }
   const a = await field(gl, 'T'), b = await field(gpu, 'T');

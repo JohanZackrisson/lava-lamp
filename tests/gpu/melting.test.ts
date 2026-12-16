@@ -1,6 +1,7 @@
 // Melting (milestone 5): wax is solid below Tsolid and held in place, whatever its density; heat
 // that melts it goes into latent heat; and the heat balance still closes exactly.
 import { describe, expect, it } from 'vitest';
+import { PREVIOUS_DEFAULTS } from '../shared/reference';
 import { DEFAULTS, enthalpy, heatInput, type SimParams, type Solver } from '../../src/sim';
 import { engines, field } from './engines';
 
@@ -11,7 +12,7 @@ async function waxHeight(sim: Solver): Promise<number> {
   return my / m;
 }
 
-const closed: Partial<SimParams> = { ...DEFAULTS, lampPower: 0, hWall: 0, hCap: 0, hFan: 0 };
+const closed: Partial<SimParams> = { ...DEFAULTS, ...PREVIOUS_DEFAULTS, lampPower: 0, hWall: 0, hCap: 0, hFan: 0 };
 
 describe.each(engines)('$name', ({ make, available }) => {
   it.skipIf(!available)('holds solid wax in place even when it is much lighter than the liquid', async () => {
@@ -29,7 +30,7 @@ describe.each(engines)('$name', ({ make, available }) => {
   it.skipIf(!available)('puts the heat that melts the wax into latent heat', async () => {
     // a slab of wax only, insulated, heated from below for 400 s; no flow (g = 0). The wax is made
     // a good conductor so the heat spreads through the slab instead of overheating the bottom.
-    const base = { ...DEFAULTS, g: 0, sigma: 0, mu1: 1e-6, mu2: 1e-6, freezeF: true, L: 0.02, H: 0.01, nx: 16, initLevel: 1,
+    const base = { ...DEFAULTS, ...PREVIOUS_DEFAULTS, g: 0, sigma: 0, mu1: 1e-6, mu2: 1e-6, freezeF: true, L: 0.02, H: 0.01, nx: 16, initLevel: 1,
       lampPower: 0.5, lampEff: 1, lampWidth: 100, baseCover: 0, heatZone: 0, coolWhole: false, hWall: 0, hCap: 0, hFan: 0, Tinit: 38, k1: 5 };
     const sim = await make(base), noLatent = await make({ ...base, latent: 0 });
     sim.advance(400, 5000); noLatent.advance(400, 5000);

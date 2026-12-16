@@ -223,7 +223,7 @@ describe('heat', () => {
 describe('wax behaviour', () => {
   it('melts linearly across the melt range, and stores the latent heat there', async () => {
     const { moltenFraction, enthalpy } = await import('../../src/sim/physics');
-    const p = { ...DEFAULTS };
+    const p = { ...DEFAULTS, thermalSpeedup: 1, realConduction: false };   // real heat capacities
     expect(moltenFraction(p, p.Tsolid - 1)).toBe(0);
     expect(moltenFraction(p, (p.Tsolid + p.Tliquid) / 2)).toBeCloseTo(0.5, 12);
     expect(moltenFraction(p, p.Tliquid + 1)).toBe(1);
@@ -249,7 +249,7 @@ describe('wax behaviour', () => {
 
   it('slows conduction with the time-lapse only when realConduction is set', async () => {
     const { thermalProperties } = await import('../../src/sim/physics');
-    const fast = { ...DEFAULTS, thermalSpeedup: 30 }, real = { ...fast, realConduction: true };
+    const fast = { ...DEFAULTS, thermalSpeedup: 30, realConduction: false }, real = { ...fast, realConduction: true };
     expect(thermalProperties(fast).k1).toBe(DEFAULTS.k1);
     expect(thermalProperties(real).k1).toBeCloseTo(DEFAULTS.k1 / 30, 12);
     expect(thermalProperties(real).k2).toBeCloseTo(DEFAULTS.k2 / 30, 12);
@@ -275,7 +275,7 @@ describe('wax behaviour', () => {
 
   it('speeds heat up by the thermal time-lapse factor', async () => {
     const { enthalpy, heatCapacity } = await import('../../src/sim/physics');
-    const p = { ...DEFAULTS }, q = { ...DEFAULTS, thermalSpeedup: 30 };
+    const p = { ...DEFAULTS, thermalSpeedup: 1, realConduction: false }, q = { ...p, thermalSpeedup: 30 };
     for (const [F, T] of [[1, 45], [1, 60], [0, 60], [0.3, 44]]) expect(enthalpy(q, F, T)).toBeCloseTo(enthalpy(p, F, T) / 30, 6);
     expect(heatCapacity(q, 0.5)).toBeCloseTo(heatCapacity(p, 0.5) / 30, 6);
     const h = 1e-3;

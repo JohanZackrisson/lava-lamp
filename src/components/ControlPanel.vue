@@ -126,7 +126,7 @@ function copyProfile() {
         lets them stretch and break up. It never falls below a tenth of the set value.
       </p>
       <RangeControl v-model="settings.filmDrainage" label="Film drainage time" :min="0" :max="5" :step="0.1" :format="v => v ? v.toFixed(1) + ' s' : 'off (merge at once)'" />
-      <RangeControl v-model="settings.surfactant" label="Surfactant" :min="0" :max="1" :step="0.05" :format="v => v.toFixed(2) + ` (×${((1 + 9 * v) ** 2).toFixed(0)})`" />
+      <RangeControl v-model="settings.surfactant" label="Surfactant" :min="0" :max="1" :step="0.01" :format="v => { const x = (1 + 9 * v) ** 2; return v.toFixed(2) + ` (×${x < 10 ? x.toFixed(1) : x.toFixed(0)} slower film drainage)`; }" />
       <p class="note">
         Blobs that touch join only once the liquid film between them has drained: about the
         drainage time, longer when the film is cool and thick or the wax skin has set. Surfactant

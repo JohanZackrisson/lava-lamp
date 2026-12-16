@@ -38,9 +38,12 @@ Milestones 1, 3 and 4 of 6 (see the build plan in docs/PLAN.md) are done:
   that many times faster while the flow stays the same; the *fast lamp* preset uses 30× (with
   a thinner pool, a 70 W bulb, more cooling at the top and wax melting at 35–42 °C) and cycles
   wax up and down about once a minute.
-  The bulb heats the bottom half of the lamp through its volume and the fan and cap cool the
-  top third through its volume (both zones adjustable, with the same totals); the side glass
-  loses nothing by default, and the panel shows where the lamp settles. Still to come: the coil, and blobs that bounce.
+  The bulb heats the bottom tenth of the lamp through its volume and the fan and cap cool the
+  top 15% through its volume (both zones adjustable, with the same totals); the side glass
+  loses nothing by default, and the panel shows where the lamp settles. The defaults (from
+  Zeta's lamp at 64 s): a pool 30% of the height, heat moving 20× faster with conduction kept
+  real, surfactant 0.1 (films between blobs drain 3.6× slower than clean ones), pockets and
+  specks under 9 cells removed. Still to come: the coil, and blobs that bounce.
 
 Milestone 2, the lamp-shaped bottle, is parked: the first attempt (cells outside the glass made
 solid, a staircase wall) lets a flow start along the stepped walls in liquid that should stay
@@ -112,7 +115,7 @@ with the harmonic mean of the two cells' conductivities on each face. The bounda
   depth (its width), spread evenly (`lampWidth` can focus it under the centre instead),
   normalised on the grid so exactly that much goes in;
 - side walls above the base: loss `hWall·(T - Troom)` through the air film and the glass, plus
-  `hFan` on the top third;
+  `hFan` on the cooled zone (the top 15% by default);
 - top: the cap, `hCap + hFan`.
 
 Each wall loss is in series with the conduction across the half cell between the cell centre and

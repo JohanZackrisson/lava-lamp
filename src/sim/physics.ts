@@ -150,7 +150,7 @@ export const DEFAULTS: SimParams = {
   sigma: 0.010,                // wax–liquid interfacial tension, lowered by surfactant (N/m)
   wetting: 1,                  // the glycol-water liquid wets the glass; the wax does not
   wallFilm: 0.1,               // enough to lift a drop resting against the glass off it in about 2 s
-  filmDrainage: 1, surfactant: 0.5, blobEvery: 0.1,
+  filmDrainage: 1, surfactant: 0.1, blobEvery: 0.1,   // surfactant 0.1: films drain 3.6× slower than clean
   minBubble: 9,                // a 3 × 3 cell pocket or speck and smaller is removed
   g: 9.81,
 
@@ -170,12 +170,12 @@ export const DEFAULTS: SimParams = {
   sigmaSlope: 0.01,            // 1% per K: 1e-4 N/m per K, typical of oil–water interfaces
   cp1: 2500, cp2: 3800,        // paraffin 2.1–2.9 J/g·K; water with 30% glycol (estimate)
   k1: 0.2, k2: 0.5,            // estimates
-  thermalSpeedup: 1, realConduction: false,
+  thermalSpeedup: 20, realConduction: true,   // heat moves 20× faster, conduction kept at its real rate
   lampPower: 35, lampEff: 0.5, lampWidth: 10,     // 35 W bulb (Mathmos Astro), half of it into the liquid, evenly over the base
   hWall: 0,                    // the side glass alone: 1/(1/8 W/m²K air + 3 mm glass / 1.1 W/m·K) = 7.8; off by default
   hCap: 52, hFan: 0,           // the top: chosen so the lamp still settles near 55 °C with the side glass off
-  baseCover: 0.1, heatZone: 0.5,
-  coolZone: 1 / 3, coolWhole: true,
+  baseCover: 0.1, heatZone: 0.1,
+  coolZone: 0.15, coolWhole: true,
 
   // numerics
   cfl: 0.5,                    // advective Courant number (the interface advection needs ≤ 0.5)
@@ -188,7 +188,7 @@ export const DEFAULTS: SimParams = {
 
   // initial interface: 'flat' at initLevel of the height (optionally tilted by initTilt degrees,
   // or a cosine wave), 'drop', or 'layers': the 'flat' pool plus a wax layer initTop deep under the cap
-  init: 'flat', initLevel: 0.15, initTilt: 0, initWaveAmp: 0, initWaveMode: 1, dropR: 0.01, initTop: 0.05,
+  init: 'flat', initLevel: 0.3, initTilt: 0, initWaveAmp: 0, initWaveMode: 1, dropR: 0.01, initTop: 0.05,
 };
 
 // The coarsest multigrid level is solved inside a single shader when it has at most this many cells.
