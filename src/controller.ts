@@ -5,11 +5,8 @@
 import { nextTick, reactive, watch } from 'vue';
 import { DEFAULTS, WebGLSim, WebGPUSim, captureState, crossoverTemperature, waxDensityForCrossover, gridLayout, heatInput, parseSettings, parseState, serializeSettings, serializeState, timeStepLimits, warmEquilibrium, type LampSettings, type Solver, type SimParams, type ViewMode } from './sim';
 import type { BlobCounts } from './sim/blobs';
-import zetaLamp from '../presets/zeta-lamp.json';
-import zetaLampSwapped from '../presets/zeta-lamp-swapped.json';
-import zetaLamp2 from '../presets/zeta-lamp-2.json';
 
-export type PresetName = 'warm' | 'layers' | 'fast' | 'cold' | 'collide' | 'zeta' | 'zetaSwapped' | 'zeta2' | 'loaded';
+export type PresetName = 'warm' | 'layers' | 'fast' | 'cold' | 'collide' | 'loaded';
 
 /**
  * Starting states:
@@ -32,8 +29,6 @@ export type PresetName = 'warm' | 'layers' | 'fast' | 'cold' | 'collide' | 'zeta
  *   collide: two blobs on the centre line, in liquid at the crossover temperature with the bulb
  *         and cooling off: the lower one 5 °C warmer rises, the upper one 5 °C cooler sinks, and
  *         they meet in the middle. Shows the film drainage time and surfactant at work.
- *   zeta, zetaSwapped, zeta2: settings files in presets/ (Zeta's lamp, the same with the wax's and
- *         the liquid's expansion swapped so warm wax is lighter, as in a real lamp, and a second lamp).
  *   loaded: the settings file loaded last.
  */
 export const PRESETS: Record<PresetName, { label: string; settings?: Partial<PresetSettings>; params?: Partial<PresetParams>; file?: LampSettings }> = {
@@ -46,9 +41,6 @@ export const PRESETS: Record<PresetName, { label: string; settings?: Partial<Pre
   },
   cold: { label: 'Cold lamp, just switched on' },
   collide: { label: 'Two blobs collide', settings: { lampPower: 0, hWall: 0, hCap: 0, hFan: 0 } },
-  zeta: { label: "Zeta's lamp", file: parseSettings(zetaLamp) },
-  zetaSwapped: { label: "Zeta's lamp, real buoyancy", file: parseSettings(zetaLampSwapped) },
-  zeta2: { label: "Zeta's lamp 2", file: parseSettings(zetaLamp2) },
   loaded: { label: 'Loaded settings file' },
 };
 

@@ -1,8 +1,6 @@
 // Settings files: parameters without fields (src/sim/settings.ts).
 import { describe, expect, it } from 'vitest';
-import { DEFAULTS, crossoverTemperature, parseSettings, serializeSettings } from '../../src/sim';
-import zetaLamp from '../../presets/zeta-lamp.json';
-import zetaLampSwapped from '../../presets/zeta-lamp-swapped.json';
+import { DEFAULTS, parseSettings, serializeSettings } from '../../src/sim';
 
 describe('settings files', () => {
   it('round-trips every parameter', () => {
@@ -34,12 +32,4 @@ describe('settings files', () => {
     expect(() => parseSettings('{"format":"lava-lamp-settings","version":2,"params":{}}')).toThrow('version 2');
   });
 
-  it("reads Zeta's two lamps, both crossing at 50.4 °C", () => {
-    for (const f of [zetaLamp, zetaLampSwapped]) {
-      const s = parseSettings(f);
-      for (const k of Object.keys(f.params)) expect(s.params, k).toHaveProperty(k);   // every key is known
-      expect(crossoverTemperature({ ...DEFAULTS, ...s.params })).toBeCloseTo(50.4, 1);
-    }
-    expect(parseSettings(zetaLampSwapped).params.beta1).toBe(0.00175);
-  });
 });
