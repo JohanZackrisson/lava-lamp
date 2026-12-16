@@ -1,0 +1,22 @@
+// WebGL2 and WebGPU implement the same arithmetic in the same order, except on the coarsest
+// multigrid level: WebGPU stops at a larger level and solves it in one workgroup. Both solve the
+// pressure equation to well below the tolerance here, so the fields may only differ by that, and
+// the pressure also by a constant (only its gradient matters). Run with the wax as one field and
+// as blobs (one colour in use here).
+import { expect, it } from 'vitest';
+import { engines, field, maxAbs, maxDiff } from './engines';
+
+const withoutMean = (x: Float32Array) => { const m = x.reduce((s, v) => s + v, 0) / x.length; return x.map(v => v - m); };
+
+it.skipIf(!engines.every(e => e.available)).each([0, 1])('WebGL2 and WebGPU give the same fields (film drainage %d s)', async filmDrainage => {
+  const opts = { L: 0.5, H: 0.125, nx: 128, initTilt: 8, filmDrainage };
+  const [gl, gpu] = await Promise.all(engines.map(e => e.make(opts)));
+  for (let k = 0; k < 300; k++) { gl.step(0.002); gpu.step(0.002); }
+  for (const name of ['F', 'U', 'V', 'P'] as const) {
+    let a = await field(gl, name), b = await field(gpu, name);
+    if (name === 'P') { a = withoutMean(a); b = withoutMean(b); }
+    // with blobs the tension is stored between two kernels, which leaves the compilers less room
+    // to fuse the arithmetic alike: F then agrees to 1.1e-4
+    expect(maxDiff(a, b) / maxAbs(a), name).toBeLessThan(filmDrainage ? 2e-4 : 1e-4);
+  }
+});

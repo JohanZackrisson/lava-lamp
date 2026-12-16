@@ -128,6 +128,7 @@ A smooth ramp joins the two over a few degrees. Treating cold wax as a very visc
 - **The coil always merges.** A blob touching the coil or the bottom pool merges into the pool, which is the coil's purpose in a real lamp.
 - **Splitting.** When a neck snaps, the two pieces get new labels and may be moved to different fields.
 - **Counters.** The solver counts contacts, bounces and merges, so the ratio can be watched and tuned.
+- **Bodies too small for the grid.** Pockets of liquid trapped inside the wax, and specks of wax in the liquid, only a few cells across, get a wrong and erratic curvature from the height functions (they need about four cells of interface), so they jitter and stir spurious currents. Every round of the bookkeeping removes those below "Smallest bubble kept" (default 9 cells of volume, a 3 × 3 square), as Basilisk's `remove_droplets` does, but keeping the volume: a pocket is filled with the wax around it, the same amount taken evenly off that body's surface cells, and its cells take the wax's temperature; a speck's wax goes to the surface of the nearest body. Liquid against the glass (the wall film) and between two blobs (their film) is left alone (`src/sim/inclusions.ts`). Bodies a little larger, up to about 10 cells across with no other wax near, get the curvature of the circle of their area, 1/R with R = √(A/π), instead of the height functions (`SMALL_BODY` in physics.ts, in both curvature kernels): in a resting pool a pocket or drop of 2–28 cells then stays still to float rounding, where the height functions stirred it at 0.5–20 mm/s.
 
 **Numerics that change from liquid-sim.** Viscous diffusion and heat diffusion are solved implicitly (backward Euler, using the multigrid that already exists), because the thick wax would otherwise force tiny steps. Advection keeps CFL 0.5. A fast-forward mode runs many steps per frame for the warm-up.
 
@@ -252,6 +253,20 @@ The physics tests follow liquid-sim's pattern: each is also run against a delibe
 - **Thin films.** The film between two touching blobs is far thinner than a grid cell, so the solver cannot resolve its drainage. The separate blob fields and the drainage-time rule stand in for it; their constant has to be tuned by eye against real lamps, and a too-coarse grid may still let blobs in the same field merge too easily.
 - **Float precision.** Buoyancy comes from density differences of about 0.1%, so the reduced-pressure form is required, and every test runs in 32-bit floats as on the GPU.
 - **Cloudiness from shaking** (tiny wax droplets dispersed in the liquid, [Mathmos FAQ](https://mathmos.com/faq/)) is below grid size and out of scope.
+
+## Future improvements to try
+
+- **A full surfactant field on the interface.** Carry the surfactant concentration Γ with the
+  surface (advected and stretched with it), make the tension depend on it (Szyszkowski/Langmuir:
+  σ(Γ) = σ₀ + RTΓ∞·ln(1 − Γ/Γ∞)), and apply the Marangoni stress it causes. Today the "Surfactant"
+  slider only stretches the film drainage time of the blob merge rule.
+- **Thermal Marangoni force.** The tangential force from the tension changing along the surface,
+  ∇ₛσ(T): warm spots pull less, so surfaces flow towards the cooler parts.
+- **Light from the bulb absorbed by the dyed wax**, heating it directly as well as the base.
+- **Partial conduction slow-down**: a setting between real conduction and conduction time-lapsed
+  with the rest of the heat.
+- **Viscosity-change-per-°C sliders** for the wax and the liquid (muSlope1, muSlope2).
+- **The bottle shape** (parked): the tapered lamp instead of the straight-sided container.
 
 ## Sources
 
