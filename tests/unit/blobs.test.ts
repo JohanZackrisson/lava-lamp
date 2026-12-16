@@ -56,6 +56,22 @@ describe('blob bookkeeping', () => {
     expect(u.counts).toMatchObject({ bounces: 1, merges: 0, contacts: 0 });
   });
 
+  it('joins a tiny blob on contact, and lets a tiny piece keep its colour next to its parent', () => {
+    const p = { ...DEFAULTS, filmDrainage: 1, surfactant: 1 };   // 100 s to drain for blobs of any size above TINY_BLOB
+    const C = fields();
+    disc(C, 0, 14, 20, 7); disc(C, 1, 23.5, 20, 2.5);  // 19.6 cells, touching
+    const v0 = sum(C[0]) + sum(C[1]), t = new BlobTracker(nx, ny);
+    t.update(C, warm, p, 0.1, 1);
+    expect(t.counts.merges).toBe(1);
+    expect(colourOf(C, 23, 20)).toBe(colourOf(C, 14, 20));
+    expect(sum(C[0]) + sum(C[1])).toBeCloseTo(v0, 3);
+    const D = fields();
+    disc(D, 0, 14, 20, 7); disc(D, 0, 25, 20, 2.5);     // just pinched off, 1 cell apart
+    const u = new BlobTracker(nx, ny);
+    u.update(D, warm, p, 0.1, 1);
+    expect(colourOf(D, 25, 20)).toBe(0);
+  });
+
   it('takes longer to join cold, skinned blobs', () => {
     const p = { ...DEFAULTS, filmDrainage: 1, surfactant: 0 };
     expect(mergeTime(p, p.Tmu)).toBeCloseTo(1, 12);

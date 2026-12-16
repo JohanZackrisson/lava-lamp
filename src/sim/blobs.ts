@@ -26,6 +26,13 @@ export const BLOB_COLOURS = 4;
 const MEMBER = 0.01;
 /** Pieces smaller than this (cells of wax) are left alone: specks, not blobs. */
 const MIN_BLOB = 1;
+/**
+ * Blobs smaller than this (cells of wax, a circle about 6 cells across) join on contact: the film
+ * under a small drop drains in a fraction of the time (it is thinner and shorter), and the grid
+ * cannot hold a film around a body this small anyway. They also keep the colour they pinched off
+ * with, so a fragment rejoins its parent when they touch again.
+ */
+export const TINY_BLOB = 30;
 
 export interface BlobCounts {
   /** blobs now (pieces of at least MIN_BLOB cells) */
@@ -83,6 +90,15 @@ export class BlobTracker {
     const touching = this.contacts(blobs, T);
     let longest = 0, longestNeeds = 0;
     for (const [key, c] of touching) {
+      // a tiny blob joins at once
+      const rest: [number, number][] = [];
+      for (const [a, b] of c.pairs) {
+        if (Math.min(blobs[a].volume, blobs[b].volume) >= TINY_BLOB) { rest.push([a, b]); continue; }
+        const [big, small] = blobs[a].volume >= blobs[b].volume ? [blobs[a], blobs[b]] : [blobs[b], blobs[a]];
+        if (small.colour !== big.colour) { this.recolour(C, small, big.colour); changed = true; this.counts.merges++; }
+      }
+      if (!rest.length) { touching.delete(key); this.timers.delete(key); continue; }
+      c.pairs = rest;
       const t = (this.timers.get(key) ?? 0) + elapsed, needs = mergeTime(p, c.T / c.n);
       if (t >= needs * (1 - 1e-6)) {
         for (const [a, b] of c.pairs) {
@@ -108,7 +124,7 @@ export class BlobTracker {
     const kept: Blob[] = [];
     this.counts.forced = 0;
     for (const X of big) {
-      const near = this.near(X, kept, R);
+      const near = X.volume < TINY_BLOB ? [] : this.near(X, kept, R);
       if (near.some(b => b.colour === X.colour)) {
         const taken = new Set(near.map(b => b.colour));
         const used = new Set(kept.map(b => b.colour));
