@@ -5,17 +5,20 @@ import {
   PRESETS, applyPreset, hud, loadSettingsFile, loadSnapshotFile, rememberSnapshot, restart, restoreSnapshot, runProfile, saveSettingsFile, saveSnapshotFile,
   settings, toggleEngine, usingWebGLOnly, type PresetName,
 } from '../controller';
-import { DEFAULTS, buoyancySensitivity, gridLayout, tensionRange, warmEquilibrium, type ViewMode } from '../sim';
+import { DEFAULTS, buoyancySensitivity, gridLayout, warmEquilibrium, type ViewMode } from '../sim';
 import RangeControl from './RangeControl.vue';
 import SegmentedControl from './SegmentedControl.vue';
+import TensionNow from './TensionNow.vue';
 
 const presets = Object.entries(PRESETS) as [PresetName, (typeof PRESETS)[PresetName]][];
 const views: { value: ViewMode; label: string }[] = [
   { value: 0, label: 'Liquids' }, { value: 3, label: 'Heat' }, { value: 1, label: 'Vorticity' }, { value: 2, label: 'Speed' },
 ];
-// cells across; the note under the buttons says what each costs
 const resolutions = [
-  { value: 64, label: '64' }, { value: 128, label: '128' }, { value: 192, label: '192' }, { value: 256, label: '256' },
+  { value: 64, label: 'Fast (64 cells across)' },
+  { value: 128, label: 'Detailed (128)' },
+  { value: 192, label: 'Fine (192)' },
+  { value: 256, label: 'Very fine (256, needs a strong GPU)' },
 ];
 
 // viscosities are shown and set in mPa·s
@@ -31,9 +34,6 @@ const settlesAt = computed(() => {
   return warmEquilibrium(p, gridLayout(p).Hs);
 });
 
-// the wax's surface tension at the coldest and hottest places in the lamp now (mN/m)
-const tensionNow = computed(() => hud.Tmax > hud.Tmin
-  ? tensionRange({ ...DEFAULTS, ...settings }, hud.Tmin, hud.Tmax) : null);
 const mN = (v: number) => (v * 1000).toFixed(v < 0.001 ? 2 : 1) + ' mN/m';
 
 const fileInput = ref<HTMLInputElement | null>(null);
@@ -63,16 +63,13 @@ function copyProfile() {
       </button>
       <button @click="restart">Reset</button>
     </div>
-    <!-- buttons, not a dropdown: in Firefox the Start dropdown did not take a choice. A press
-         always starts that preset afresh, also the one already chosen -->
-    <p class="note">Start</p>
-    <div class="seg seg-col" role="group" aria-label="Start">
-      <template v-for="[name, p] in presets" :key="name">
-        <button v-if="name !== 'loaded' || hud.loadedSettings" :aria-pressed="settings.preset === name" @click="applyPreset(name)">
-          {{ name === 'loaded' ? hud.loadedSettings : p.label }}
-        </button>
-      </template>
-    </div>
+    <label>Start
+      <select :value="settings.preset" style="grid-column:1/-1" @change="applyPreset(($event.target as HTMLSelectElement).value as PresetName)">
+        <template v-for="[name, p] in presets" :key="name">
+          <option v-if="name !== 'loaded' || hud.loadedSettings" :value="name">{{ name === 'loaded' ? hud.loadedSettings : p.label }}</option>
+        </template>
+      </select>
+    </label>
 
     <fieldset>
       <legend>Snapshots</legend>
@@ -120,8 +117,7 @@ function copyProfile() {
       <RangeControl v-model="settings.sigma" :label="`Wax surface tension (at ${DEFAULTS.Tmu} °C)`" log :min="0.0005" :max="0.05" :step="0.01" :format="mN" />
       <RangeControl v-model="settings.sigmaSlope" label="Change with temperature" :min="0" :max="0.03" :step="0.0005" :format="v => '−' + (v * 100).toFixed(2) + ' %/°C'" />
       <p class="note">
-        <template v-if="tensionNow">Now <b>{{ mN(tensionNow.cold) }}</b> at the coldest ({{ hud.Tmin.toFixed(1) }} °C)
-          to <b>{{ mN(tensionNow.hot) }}</b> at the hottest ({{ hud.Tmax.toFixed(1) }} °C). </template>
+        <TensionNow />
         The default is 10 mN/m; oil and water is about 30–50, and soaps (surfactants) lower it.
         Higher tension keeps blobs rounder and helps them bounce off each other; lower tension
         lets them stretch and break up. It never falls below a tenth of the set value.
@@ -192,9 +188,11 @@ function copyProfile() {
       <legend>Container (resets)</legend>
       <RangeControl v-model="settings.L" label="Width" :min="0.05" :max="0.2" :step="0.005" :format="v => (v * 100).toFixed(1) + ' cm'" lazy />
       <RangeControl v-model="settings.H" label="Height" :min="0.1" :max="0.5" :step="0.01" :format="v => (v * 100).toFixed(0) + ' cm'" lazy />
-      <!-- buttons, not a dropdown: in Firefox the dropdown down here did not take a choice -->
-      <p class="note">Resolution, in cells across: 64 is fast, 256 needs a strong GPU.</p>
-      <SegmentedControl v-model="settings.nx" :options="resolutions" label="Resolution" />
+      <label>Resolution
+        <select v-model.number="settings.nx" style="grid-column:1/-1">
+          <option v-for="r in resolutions" :key="r.value" :value="r.value">{{ r.label }}</option>
+        </select>
+      </label>
     </fieldset>
 
     <fieldset>
