@@ -28,7 +28,8 @@ export type PresetName = 'warm' | 'layers' | 'fast' | 'cold' | 'collide' | 'load
  *         takes an hour or more of simulated time; save a snapshot once it is warm.
  *   collide: two blobs on the centre line, in liquid at the crossover temperature with the bulb
  *         and cooling off: the lower one 5 °C warmer rises, the upper one 5 °C cooler sinks, and
- *         they meet in the middle. Shows the film drainage time and surfactant at work.
+ *         they meet in the middle. Shows the film drainage time and surfactant at work. The wax
+         melts at 35–42 °C, as in the fast lamp, so the cool blob is liquid, not set, and sinks.
  *   loaded: the settings file loaded last.
  */
 export const PRESETS: Record<PresetName, { label: string; settings?: Partial<PresetSettings>; params?: Partial<PresetParams>; file?: LampSettings }> = {
@@ -41,7 +42,10 @@ export const PRESETS: Record<PresetName, { label: string; settings?: Partial<Pre
     params: { Tsolid: 35, Tliquid: 42 },
   },
   cold: { label: 'Cold lamp, just switched on' },
-  collide: { label: 'Two blobs collide', settings: { lampPower: 0, hWall: 0, hCap: 0, hFan: 0 } },
+  collide: {
+    label: 'Two blobs collide', settings: { lampPower: 0, hWall: 0, hCap: 0, hFan: 0 },
+    params: { Tsolid: 35, Tliquid: 42 },   // both blobs fully molten: the cool one (45 °C) sinks freely
+  },
   loaded: { label: 'Loaded settings file' },
 };
 
