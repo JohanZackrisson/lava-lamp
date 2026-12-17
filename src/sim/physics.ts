@@ -153,7 +153,7 @@ export const DEFAULTS: SimParams = {
   L: 0.1, H: 0.3, nx: 128,
 
   // liquids (SI units), cold starting values from docs/PLAN.md (temperature comes in milestone 3)
-  rho1: 1043.2580778790389, mu1: 0.04,   // wax blend at 20 °C (density solved so it crosses the liquid's at 54.4 °C)
+  rho1: 1041.0684818481848, mu1: 0.04,   // wax blend at 20 °C (density solved so it crosses the liquid's at 50.4 °C)
   rho2: 1025, mu2: 1.0e-3,     // water with about 30% propylene glycol
   sigma: 0.010,                // wax–liquid interfacial tension, lowered by surfactant (N/m)
   wetting: 1,                  // the glycol-water liquid wets the glass; the wax does not
@@ -167,7 +167,7 @@ export const DEFAULTS: SimParams = {
   Troom: 22, Tinit: 22,        // Mathmos: 20–24 °C rooms work best
   TinitSlope: 0, TinitWave: 0,
   Tref: 20,                    // rho1, rho2 are the densities at 20 °C
-  beta1: 1.0e-3, beta2: 5.0e-4,   // the wax expands twice as fast as the liquid, so the densities cross (at 54.4 °C)
+  beta1: 1.0e-3, beta2: 5.0e-4,   // the wax expands twice as fast as the liquid, so the densities cross (at 50.4 °C)
                                   // and the wax's buoyancy changes 0.53 kg/m³ per K (Walker's patent, US3570156: 0.12)
 
   // wax behaviour (docs/PLAN.md, "Properties"; estimates to be tuned in milestone 6)
