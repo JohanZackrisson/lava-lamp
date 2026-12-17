@@ -139,9 +139,8 @@ and a step that crosses `Tsolid` or `Tliquid` is split there, so exactly the hea
 goes in. Solid and mushy wax feel a drag `mushC·(1-fl)²/(fl³+mushEps)` per unit volume, applied
 implicitly in the momentum step and in the pressure equation's coefficients (so the projection
 sees solid wax as a very heavy liquid): solid wax creeps at under a micrometre per second, molten
-wax moves freely. By default the drag is off (`mushC` 0): set wax is never held in place, so a blob that cools in
-the liquid sinks instead of hanging there, and a frozen pool stays at the bottom only because it is
-heavy. With `mushC` 1e7 solid wax is held still as described. The melt range was lowered from
+wax moves freely. The model holds solid wax where it is, as in a lamp's frozen pool. Set wax is also denser than
+molten wax (`meltShrink`, 10%), so wax that is setting gets heavier and sinks before it is held. The melt range was lowered from
 40–48 °C to 35–42 °C so that wax cooled in a working lamp's liquid (above 42 °C) stays molten and sinks.
 
 **Viscosity and tension with temperature.** `mu_i(T) = mu_i·exp(-muSlope_i·(T - 50 °C))` (wax

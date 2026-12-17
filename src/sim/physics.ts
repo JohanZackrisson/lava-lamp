@@ -171,8 +171,7 @@ export const DEFAULTS: SimParams = {
                                // molten and sinks; the patents give fluid at 45–50 °C
   latent: 2.0e5,               // paraffin 200–220 J/g
   meltShrink: 0.1,             // set wax 10% denser than molten: the cold cake stays down until it melts
-  mushC: 0, mushEps: 0.1,      // no drag: set wax is never held in place, a cold blob still sinks (it
-                               // stays as viscous as at Tliquid); 1e7 held solid wax still
+  mushC: 1e7, mushEps: 0.1,    // solid wax creeps at under a micrometre per second
   Tmu: 50,                     // mu1, mu2 and sigma are the values at 50 °C
   muSlope1: 0.03,              // molten wax: viscosity halves every 23 K (estimate)
   muSlope2: 0.025,             // water with 30% glycol: about 2 mPa·s at 20 °C, 1 at 50
