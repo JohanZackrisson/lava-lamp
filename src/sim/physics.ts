@@ -162,9 +162,11 @@ export const DEFAULTS: SimParams = {
   beta1: 6.8e-4, beta2: 5.7e-4,   // Walker's patent (US3570156): the wax expands faster, so the densities cross at 50 °C
 
   // wax behaviour (docs/PLAN.md, "Properties"; estimates to be tuned in milestone 6)
-  Tsolid: 40, Tliquid: 48,     // melt range; the patents give fluid at 45–50 °C
+  Tsolid: 35, Tliquid: 42,     // melt range: low enough that wax cooled in the liquid (above 42 °C) stays
+                               // molten and sinks; the patents give fluid at 45–50 °C
   latent: 2.0e5,               // paraffin 200–220 J/g
-  mushC: 1e7, mushEps: 0.1,    // solid wax creeps at under a micrometre per second
+  mushC: 0, mushEps: 0.1,      // no drag: set wax is never held in place, a cold blob still sinks (it
+                               // stays as viscous as at Tliquid); 1e7 held solid wax still
   Tmu: 50,                     // mu1, mu2 and sigma are the values at 50 °C
   muSlope1: 0.03,              // molten wax: viscosity halves every 23 K (estimate)
   muSlope2: 0.025,             // water with 30% glycol: about 2 mPa·s at 20 °C, 1 at 50

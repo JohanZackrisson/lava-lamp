@@ -183,7 +183,7 @@ The expansion coefficients come from Walker's patent; most other values are text
 | Density difference | +3.5 at 20 °C, 0 at 50 °C, about −1.1 at 60 °C |  | From the two rows above |
 | Viscosity, molten (Pa·s) | 0.05 at 50 °C, falling with T (estimate, tuning) | about 0.001 at 50 °C (estimate) | Estimates |
 | Viscosity, below the melt range | 1000× the molten value |  | Modelling choice |
-| Melt range | 40–48 °C |  | Patents give fluid at 45–50 °C ([US3387396](https://patents.google.com/patent/US3387396)) |
+| Melt range | 35–42 °C (was 40–48) |  | Patents give fluid at 45–50 °C ([US3387396](https://patents.google.com/patent/US3387396)) |
 | Latent heat (J/g) | 200 |  | Paraffin 200–220 ([Paraffin wax](https://en.wikipedia.org/wiki/Paraffin_wax)) |
 | Heat capacity (J/g·K) | 2.5 | 3.8 (estimate) | Paraffin 2.14–2.9 ([Paraffin wax](https://en.wikipedia.org/wiki/Paraffin_wax)) |
 | Conductivity (W/m·K) | 0.2 (estimate) | 0.5 (estimate) | Estimates |

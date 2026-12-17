@@ -20,16 +20,15 @@ export type PresetName = 'warm' | 'layers' | 'fast' | 'cold' | 'collide' | 'load
  *   fast: a time-lapse lamp: heat moves 30× faster (thermalSpeedup) while conduction stays real,
  *         so blobs keep cool skins and warm cores; a thinner pool, a 70 W bulb and the whole top
  *         third cooled, starting from one temperature profile shared by both liquids, 60 °C at the
- *         bottom falling 50 K/m upward. The wax melts lower (35–42 °C instead of 40–48) so wax
- *         cooled at the top stays soft enough to sink; with the usual range it sets just below
- *         the 50 °C crossover and collects under the cap. On a 128-wide grid wax goes up and
+ *         bottom falling 50 K/m upward. The wax melts at 35–42 °C (now the default too) so wax
+ *         cooled at the top stays soft enough to sink. On a 128-wide grid wax goes up and
  *         comes back down about once a minute.
  *   cold: a lamp just switched on: everything at room temperature, the wax solid. Warming up
  *         takes an hour or more of simulated time; save a snapshot once it is warm.
  *   collide: two blobs on the centre line, in liquid at the crossover temperature with the bulb
  *         and cooling off: the lower one 5 °C warmer rises, the upper one 5 °C cooler sinks, and
  *         they meet in the middle. Shows the film drainage time and surfactant at work. The wax
-         melts at 35–42 °C, as in the fast lamp, so the cool blob is liquid, not set, and sinks.
+         melts at 35–42 °C, so the cool blob is liquid, not set, and sinks.
  *   loaded: the settings file loaded last.
  */
 export const PRESETS: Record<PresetName, { label: string; settings?: Partial<PresetSettings>; params?: Partial<PresetParams>; file?: LampSettings }> = {
