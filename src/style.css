@@ -38,7 +38,7 @@ body.pfs-on{overflow:hidden}
 aside{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:14px}
 fieldset{border:0;padding:0;margin:0;display:flex;flex-direction:column;gap:10px}
 legend{font-family:"Space Grotesk",sans-serif;font-weight:700;margin-bottom:6px;font-size:15px}
-.field,label{display:grid;grid-template-columns:1fr auto;gap:2px 8px;font-size:14px;color:var(--mute)}
+label{display:grid;grid-template-columns:1fr auto;gap:2px 8px;font-size:14px;color:var(--mute)}
 label output{color:var(--ink);font-variant-numeric:tabular-nums}
 input[type=range]{grid-column:1/-1;width:100%;accent-color:var(--oil);height:26px}
 label.check{display:flex;align-items:center;gap:8px;color:var(--ink)}
@@ -52,6 +52,9 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .seg button{flex:1;border:0;border-radius:0;background:transparent}
 .seg button[aria-pressed=true]{background:#3d2530;color:var(--oil)}
+.seg-col{flex-direction:column}
+.seg-col button{text-align:left;padding:8px 12px}
+.seg-col button+button{border-top:1px solid var(--line)}
 .note{font-size:13px;color:var(--mute);margin:0}
 .profile{white-space:pre-wrap;font:12px/1.45 ui-monospace,Menlo,monospace;color:#c3d1dd;margin:0}
 section.info{max-width:1240px;margin:0 auto;padding:8px 16px 48px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px}
