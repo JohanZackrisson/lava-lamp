@@ -349,13 +349,14 @@ void main(){
 
 // Density of a cell with wax fraction F at temperature T: each liquid expands linearly with T.
 const DENSITY_T = `
-float density(float F, float T){ F = clamp(F,0.0,1.0); float dT = T - Tref; return F*rho1*(1.0-b1*dT) + (1.0-F)*rho2*(1.0-b2*dT); }`;
+// Set wax is denser than molten wax by shrink·(1-fl) of rho1 (needs WAX before it).
+float density(float F, float T){ F = clamp(F,0.0,1.0); float dT = T - Tref; return F*rho1*(1.0-b1*dT+shrink*(1.0-molten(T))) + (1.0-F)*rho2*(1.0-b2*dT); }`;
 
 // Wax behaviour: melting, and viscosities and tension that change with temperature (physics.ts).
 // The drag holds solid and mushy wax in place (enthalpy–porosity): it is per unit volume, applied
 // in proportion to the wax in the cell.
 const WAX = `
-uniform float Tsolid, Tliquid, mushC, mushEps, Tmu, ms1, ms2, sigSlope;
+uniform float Tsolid, Tliquid, mushC, mushEps, Tmu, ms1, ms2, sigSlope, shrink;
 float molten(float T){ return clamp((T - Tsolid)/(Tliquid - Tsolid), 0.0, 1.0); }
 float drag(float F, float T){ float fl = molten(T); return clamp(F,0.0,1.0)*mushC*(1.0-fl)*(1.0-fl)/(fl*fl*fl + mushEps); }
 float viscosity(float F, float T){ F = clamp(F,0.0,1.0);
@@ -379,7 +380,7 @@ uniform float omega, alpha;   // rotation rate and acceleration (0: the containe
 uniform vec2 pivot;
 ` + DENSITY_T + `
 // density minus the reference density rho0, computed without subtracting two large numbers
-float densityDev(float F, float T){ F = clamp(F,0.0,1.0); float dT = T - Tref; return F*(d1 - rho1*b1*dT) + (1.0-F)*(d2 - rho2*b2*dT); }
+float densityDev(float F, float T){ F = clamp(F,0.0,1.0); float dT = T - Tref; return F*(d1 - rho1*b1*dT + rho1*shrink*(1.0-molten(T))) + (1.0-F)*(d2 - rho2*b2*dT); }
 float Fcell(int i,int j){ return cellAt(tF, ivec2(i,j)); }
 float muCell(int i,int j){ return viscosity(Fcell(i,j), cellAt(tT,ivec2(i,j))); }
 // harmonic mean of the four cells around corner (i,j)
@@ -490,7 +491,7 @@ const betaKernel = (axis: Axis) => {
   const e = axis === 'x' ? 'ivec2(1,0)' : 'ivec2(0,1)', along = axis;
   return HEADER + `
 uniform sampler2D tF, tT; uniform float rho1, rho2, b1, b2, Tref, mu1, mu2, sigma, dt;
-` + DENSITY_T + WAX + `
+` + WAX + DENSITY_T + `
 // 1/(ρ + dt·D): the drag on solid wax makes it respond to pressure like a much heavier liquid
 float coef(ivec2 c){ float F = cellAt(tF,c), T = cellAt(tT,c); return density(F,T) + dt*drag(F,T); }
 void main(){ ivec2 c = ivec2(gl_FragCoord.xy);

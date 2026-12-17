@@ -83,6 +83,11 @@ export interface SimParams {
    */
   Tsolid: number; Tliquid: number; latent: number; mushC: number; mushEps: number;
   /**
+   * Set wax is denser than molten wax: by meltShrink·(1-fl) of rho1 (paraffin shrinks 10–15% as it
+   * sets). It keeps a lamp's cold cake on the bottom until it melts, and makes a blob that sets sink.
+   */
+  meltShrink?: number;
+  /**
    * Viscosities fall exponentially with temperature: mu_i(T) = mu_i·exp(-muSlope_i·(T - Tmu)),
    * with mu1, mu2 the values at Tmu. The wax's is held at its Tliquid value below Tliquid (the drag
    * takes over from there).
@@ -165,6 +170,7 @@ export const DEFAULTS: SimParams = {
   Tsolid: 35, Tliquid: 42,     // melt range: low enough that wax cooled in the liquid (above 42 °C) stays
                                // molten and sinks; the patents give fluid at 45–50 °C
   latent: 2.0e5,               // paraffin 200–220 J/g
+  meltShrink: 0.1,             // set wax 10% denser than molten: the cold cake stays down until it melts
   mushC: 0, mushEps: 0.1,      // no drag: set wax is never held in place, a cold blob still sinks (it
                                // stays as viscous as at Tliquid); 1e7 held solid wax still
   Tmu: 50,                     // mu1, mu2 and sigma are the values at 50 °C

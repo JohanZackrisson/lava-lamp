@@ -29,7 +29,7 @@ struct Params {               // rewritten before every step
   heatA: vec4f,               // Troom, q0 (peak lamp heat, W/m³), lampS (its width, m), baseY (top of the insulated part, m)
   heatB: vec4f,               // hWall, hCap, hFan, -
   heatC: vec4f,               // k1, k2, rho1·cp1, rho2·cp2
-  buoy: vec4f,                // beta1, beta2 (expansion, 1/K), Tref, -
+  buoy: vec4f,                // beta1, beta2 (expansion, 1/K), Tref, meltShrink
   dev: vec4f,                 // rho1 - rho0, rho2 - rho0 (densities at Tref minus the reference density), -, -
   wax: vec4f,                 // Tsolid, Tliquid, rho1·latent (J/m³), mushC
   wax2: vec4f,                // mushEps, Tmu, muSlope1, muSlope2
@@ -386,11 +386,11 @@ KERNELS.curvatureFill = {
 const DENSITY_T = `
 fn density(F0: f32, T: f32) -> f32 {
   let F = clamp(F0, 0.0, 1.0); let dT = T - params.buoy.z;
-  return F * params.rho1 * (1.0 - params.buoy.x * dT) + (1.0 - F) * params.rho2 * (1.0 - params.buoy.y * dT);
+  return F * params.rho1 * (1.0 - params.buoy.x * dT + params.buoy.w * (1.0 - moltenW(T))) + (1.0 - F) * params.rho2 * (1.0 - params.buoy.y * dT);
 }
 fn densityDev(F0: f32, T: f32) -> f32 {
   let F = clamp(F0, 0.0, 1.0); let dT = T - params.buoy.z;
-  return F * (params.dev.x - params.rho1 * params.buoy.x * dT) + (1.0 - F) * (params.dev.y - params.rho2 * params.buoy.y * dT);
+  return F * (params.dev.x - params.rho1 * params.buoy.x * dT + params.rho1 * params.buoy.w * (1.0 - moltenW(T))) + (1.0 - F) * (params.dev.y - params.rho2 * params.buoy.y * dT);
 }`;
 // wax behaviour: see the WebGL kernels
 const WAX = `

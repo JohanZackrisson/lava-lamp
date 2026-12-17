@@ -19,5 +19,5 @@ export const WATER_OIL: Partial<SimParams> = {
 // heat and buoyancy tests were set up and checked with these, so they keep using them.
 export const PREVIOUS_DEFAULTS: Partial<SimParams> = {
   thermalSpeedup: 1, realConduction: false, heatZone: 0.5, coolZone: 1 / 3, initLevel: 0.15, surfactant: 0.5,
-  Tsolid: 40, Tliquid: 48, mushC: 1e7,
+  Tsolid: 40, Tliquid: 48, mushC: 1e7, meltShrink: 0,
 };
