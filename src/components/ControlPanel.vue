@@ -63,13 +63,15 @@ function copyProfile() {
       </button>
       <button @click="restart">Reset</button>
     </div>
-    <label>Start
-      <select :value="settings.preset" style="grid-column:1/-1" @change="applyPreset(($event.target as HTMLSelectElement).value as PresetName)">
+    <!-- the dropdown is not inside its <label>: in Firefox a click on a dropdown inside a label
+         also reaches the label, which closes the list before a choice is taken -->
+    <div class="field"><label for="start-preset">Start</label>
+      <select id="start-preset" :value="settings.preset" style="grid-column:1/-1" @change="applyPreset(($event.target as HTMLSelectElement).value as PresetName)">
         <template v-for="[name, p] in presets" :key="name">
           <option v-if="name !== 'loaded' || hud.loadedSettings" :value="name">{{ name === 'loaded' ? hud.loadedSettings : p.label }}</option>
         </template>
       </select>
-    </label>
+    </div>
 
     <fieldset>
       <legend>Snapshots</legend>
