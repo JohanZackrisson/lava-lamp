@@ -254,19 +254,21 @@ void main(){
 #define SMALL ${SMALL_BODY}
 uniform sampler2D tF;
 uniform sampler2D tFt;   // the total wax fraction (all colours; tF itself without blobs)
-uniform float wetting;
+uniform float wetting, bottomWet;
 // Cells beyond the walls hold liquid in proportion to the wetting (0: a copy of the cell inside,
 // so the surface meets the wall at 90°; 1: all liquid, so it meets the wall at 180° and wax is
-// pulled off the glass). Only curvature sees these values.
+// pulled off the glass). Below the bottom the wax wets instead, as far as bottomWet (1: all wax,
+// so the wax meets the bottom at a small angle and spreads on it). Only curvature sees these values.
+float ghost(ivec2 c, float f){ return c.y < 0 ? f + (1.0-f)*bottomWet : f*(1.0-wetting); }
 float Fc(ivec2 c){
   float f = clamp(cellAt(tF,c),0.0,1.0);
   bool inside = all(greaterThanEqual(c, ivec2(0))) && all(lessThan(c, N));
-  return inside ? f : f*(1.0-wetting);
+  return inside ? f : ghost(c, f);
 }
 float Ftot(ivec2 c){
   float f = clamp(cellAt(tFt,c),0.0,1.0);
   bool inside = all(greaterThanEqual(c, ivec2(0))) && all(lessThan(c, N));
-  return inside ? f : f*(1.0-wetting);
+  return inside ? f : ghost(c, f);
 }
 void main(){
   ivec2 c = ivec2(gl_FragCoord.xy);

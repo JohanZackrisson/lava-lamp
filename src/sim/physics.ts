@@ -25,6 +25,8 @@ export interface SimParams {
    * the wax off the glass. At 0 the surface meets the wall at 90° and the wax can cling to it.
    */
   wetting: number;
+  /** How far the wax wets the bottom of the container (0: as the side glass, 1: wax spreads on it). */
+  bottomWetting?: number;
   /**
    * The liquid's film on the side glass: wax in the cells touching a side wall is pushed off it
    * with a pressure wallFilm·σ/h (the Laplace pressure of a feature one cell across), so a thin
@@ -155,6 +157,7 @@ export const DEFAULTS: SimParams = {
   rho2: 1025, mu2: 1.0e-3,     // water with about 30% propylene glycol
   sigma: 0.010,                // wax–liquid interfacial tension, lowered by surfactant (N/m)
   wetting: 1,                  // the glycol-water liquid wets the glass; the wax does not
+  bottomWetting: 1,            // but the wax wets the bottom: it meets it at a small angle and spreads
   wallFilm: 0.1,               // enough to lift a drop resting against the glass off it in about 2 s
   filmDrainage: 1, surfactant: 0.1, blobEvery: 0.1,   // surfactant 0.1: films drain 3.6× slower than clean
   minBubble: 9,                // a 3 × 3 cell pocket or speck and smaller is removed

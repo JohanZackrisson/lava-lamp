@@ -33,7 +33,7 @@ struct Params {               // rewritten before every step
   dev: vec4f,                 // rho1 - rho0, rho2 - rho0 (densities at Tref minus the reference density), -, -
   wax: vec4f,                 // Tsolid, Tliquid, rho1·latent (J/m³), mushC
   wax2: vec4f,                // mushEps, Tmu, muSlope1, muSlope2
-  wax3: vec4f,                // sigmaSlope, wallFilm, -, -
+  wax3: vec4f,                // sigmaSlope, wallFilm, bottomWetting, -
 };
 struct Level { nx: i32, ny: i32, coarseNx: i32, coarseNy: i32, h: f32, _pad: f32, sorOmega: f32, _pad2: f32 };
 struct Reduce { nx: i32, ny: i32, inNx: i32, inNy: i32 };
@@ -294,18 +294,19 @@ KERNELS.heatStats = {
 KERNELS.curvature = {
   bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Ft', 'read'], ['Kout', 'write4']],
   src: CELL_AT + `
-// cells beyond the walls hold liquid in proportion to the wetting (see the WebGL kernel)
+// cells beyond the walls hold liquid in proportion to the wetting, below the bottom wax (see the WebGL kernel)
+fn ghost(c: vec2i, f: f32) -> f32 { return select(f * (1.0 - params.wall.x), f + (1.0 - f) * params.wax3.z, c.y < 0); }
 fn Fc(c: vec2i) -> f32 {
   let f = clamp(cellAt(c), 0.0, 1.0);
   let inside = all(c >= vec2i(0)) && c.x < grid.nx && c.y < grid.ny;
-  return select(f * (1.0 - params.wall.x), f, inside);
+  return select(ghost(c, f), f, inside);
 }
 // the total wax fraction (all colours; Fs itself without blobs), the same way
 fn Ftot(c: vec2i) -> f32 {
   let q = clamp(c, vec2i(0), vec2i(grid.nx - 1, grid.ny - 1));
   let f = clamp(Ft[q.x + q.y * grid.nx], 0.0, 1.0);
   let inside = all(c >= vec2i(0)) && c.x < grid.nx && c.y < grid.ny;
-  return select(f * (1.0 - params.wall.x), f, inside);
+  return select(ghost(c, f), f, inside);
 }
 ` + onGrid(`
   if (c.x >= nx || c.y >= ny) { return; }
