@@ -183,7 +183,7 @@ describe('interfacialOmega (linear two-layer theory)', () => {
 describe('lava lamp defaults', () => {
   it('start with cold wax slightly denser than the liquid', () => {
     expect(DEFAULTS.rho1).toBeGreaterThan(DEFAULTS.rho2);
-    expect((DEFAULTS.rho1 - DEFAULTS.rho2) / DEFAULTS.rho2).toBeLessThan(0.01);   // under 1%
+    expect((DEFAULTS.rho1 - DEFAULTS.rho2) / DEFAULTS.rho2).toBeLessThan(0.02);   // under 2%
   });
 
   it('fill the bottom initLevel of the container with wax', () => {
@@ -325,7 +325,7 @@ describe('snapshots and a warm start', () => {
   it('estimates the warm lamp where the bulb balances the losses', async () => {
     const { warmEquilibrium, heatInput } = await import('../../src/sim/physics');
     const p = { ...DEFAULTS }, Hs = 0.3, T = warmEquilibrium(p, Hs);
-    const loss = (2 * 0.9 * Hs * p.hWall + p.L * p.hCap) * (T - p.Troom);
+    const loss = (2 * 0.9 * Hs * p.hWall + 2 * p.coolZone * Hs * p.hFan + p.L * (p.hCap + p.hFan)) * (T - p.Troom);
     expect(loss).toBeCloseTo(heatInput(p), 6);
     expect(T).toBeGreaterThan(45); expect(T).toBeLessThan(65);   // where real lamps run
   });

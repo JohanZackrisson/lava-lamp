@@ -41,10 +41,10 @@ Milestones 1, 3 and 4 of 6 (see the build plan in docs/PLAN.md) are done:
   a thinner pool, a 70 W bulb, more cooling at the top and wax melting at 35–42 °C) and cycles
   wax up and down about once a minute.
   The bulb heats the bottom tenth of the lamp through its volume and the fan and cap cool the
-  top 15% through its volume (both zones adjustable, with the same totals); the side glass
+  top 10% through its volume (both zones adjustable, with the same totals); the side glass
   loses nothing by default, and the panel shows where the lamp settles. The defaults (from
   Zeta's lamp at 64 s): a pool 30% of the height, heat at its real speed (no time-lapse;
-  set one with the slider), surfactant 0.1 (films between blobs drain 3.6× slower than clean ones), pockets and
+  set one with the slider), surfactant 0.15 (films between blobs drain 5.5× slower than clean ones), pockets and
   specks under 9 cells removed. Still to come: the coil, and blobs that bounce.
 
 Milestone 2, the lamp-shaped bottle, is parked: the first attempt (cells outside the glass made
@@ -117,7 +117,7 @@ with the harmonic mean of the two cells' conductivities on each face. The bounda
   depth (its width), spread evenly (`lampWidth` can focus it under the centre instead),
   normalised on the grid so exactly that much goes in;
 - side walls above the base: loss `hWall·(T - Troom)` through the air film and the glass, plus
-  `hFan` on the cooled zone (the top 15% by default);
+  `hFan` on the cooled zone (the top 10% by default);
 - top: the cap, `hCap + hFan`.
 
 Each wall loss is in series with the conduction across the half cell between the cell centre and
@@ -126,8 +126,8 @@ centres. The solvers report the heat stored above room temperature, the heat los
 hottest and coldest cell, and the page shows them.
 
 **Buoyancy.** Each liquid's density is `ρ_i(T) = ρ_i·(1 - β_i·(T - Tref))`, with `rho1`,
-`rho2` the densities at `Tref` = 20 °C and β from Walker's patent (wax 6.8e-4, liquid
-5.7e-4 per K). Gravity acts on the difference from a fixed reference density (the rest of the
+`rho2` the densities at `Tref` = 20 °C and β of wax 1.0e-3 and liquid 5.0e-4 per K (Walker's
+patent gives 6.8e-4 and 5.7e-4; the larger gap makes buoyancy follow temperature more strongly). Gravity acts on the difference from a fixed reference density (the rest of the
 weight goes into the pressure), computed as a difference directly so 32-bit floats keep the
 parts per million that drive the flow. The pressure equation and the inertia use the full
 density.
