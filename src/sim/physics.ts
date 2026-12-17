@@ -473,9 +473,10 @@ export function initialVolumeFraction(p: SimParams, nx: number, ny: number, h: n
     let v: number;
     if (p.init === 'drop' || p.init === 'collide') {
       // circular drop of wax, radius dropR, centred at (dropX·L, dropY·Hs), the middle by default;
-      // 'collide': two of them on the centre line, at a quarter and three quarters of the height
+      // 'collide': two of them on the centre line, 3 radii above and below the middle (4 radii of liquid
+      // between them), so they meet within seconds whatever the container's height
       const R = p.dropR, cx = (p.dropX ?? 0.5) * L;
-      const cys = p.init === 'collide' ? [0.25 * Hs, 0.75 * Hs] : [(p.dropY ?? 0.5) * Hs];
+      const cys = p.init === 'collide' ? [0.5 * Hs - 3 * R, 0.5 * Hs + 3 * R] : [(p.dropY ?? 0.5) * Hs];
       let inside = 0;
       for (let a = 0; a < S; a++) for (let b = 0; b < S; b++) {
         const x = (i + (a + 0.5) / S) * h, y = (j + (b + 0.5) / S) * h;
