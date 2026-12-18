@@ -2,6 +2,8 @@
 
 Live demo: https://johanzackrisson.github.io/lava-lamp/
 
+![Wax rising from the hot bottom and a drop falling from the cool top, as wax (left) and as temperature (right)](docs/images/screenshot.png)
+
 A realistic 2D simulation of a lava lamp: wax in a glycol-water liquid inside the classic
 tapered bottle, heated by a bulb at the bottom and cooled by room air at the top. It runs in the
 browser on the GPU (WebGPU, with WebGL2 as a fallback), and builds on the two-liquid solver from
