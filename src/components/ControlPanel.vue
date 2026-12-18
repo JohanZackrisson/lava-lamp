@@ -160,7 +160,7 @@ function copyProfile() {
           stiffens the surfaces so the film drains slower: 0 = clean (blobs merge quickly), 1 =
           strongly stabilised (they mostly bounce). At 0 s the wax is one field and joins on contact.
         </p>
-        <RangeControl v-model="settings.minBubble" label="Smallest bubble kept" :min="0" :max="36" :step="1" :format="v => v ? v + ' cells' : 'off (keep all)'" />
+        <RangeControl v-model="settings.minBubble" label="Smallest bubble kept" :min="0" :max="150" :step="1" :format="v => v ? v + ' cells' : 'off (keep all)'" />
         <p class="note">
           Pockets of liquid trapped inside the wax, and specks of wax in the liquid, smaller than this
           (in cells of volume; 9 is a 3 × 3 square) are too small for the grid: their surface tension
