@@ -2,7 +2,7 @@
 
 Live demo: https://johanzackrisson.github.io/lava-lamp/
 
-![Wax rising from the hot bottom and a drop falling from the cool top, as wax (left) and as temperature (right)](docs/images/screenshot.png)
+![The lamp at 199 s: a column of wax rising from the pool towards a blob at the top, as wax (left) and as temperature (right)](docs/images/screenshot.png)
 
 A realistic 2D simulation of a lava lamp: wax in a glycol-water liquid inside the classic
 tapered bottle, heated by a bulb at the bottom and cooled by room air at the top. It runs in the
