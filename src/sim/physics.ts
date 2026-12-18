@@ -488,12 +488,18 @@ export function initialVolumeFraction(p: SimParams, nx: number, ny: number, h: n
       // between them), so they meet within seconds whatever the container's height
       const R = p.dropR, cx = (p.dropX ?? 0.5) * L;
       const cys = p.init === 'collide' ? [0.5 * Hs - 3 * R, 0.5 * Hs + 3 * R] : [(p.dropY ?? 0.5) * Hs];
-      let inside = 0;
-      for (let a = 0; a < S; a++) for (let b = 0; b < S; b++) {
-        const x = (i + (a + 0.5) / S) * h, y = (j + (b + 0.5) / S) * h;
-        if (cys.some(cy => (x - cx) ** 2 + (y - cy) ** 2 < R * R)) inside++;
+      // only cells the circle's edge crosses are sub-sampled (S² points each); the rest are 0 or 1
+      const xc = (i + 0.5) * h, yc = (j + 0.5) * h, d = Math.min(...cys.map(cy => Math.hypot(xc - cx, yc - cy)));
+      if (d >= R + h) v = 0;
+      else if (d <= R - h) v = 1;
+      else {
+        let inside = 0;
+        for (let a = 0; a < S; a++) for (let b = 0; b < S; b++) {
+          const x = (i + (a + 0.5) / S) * h, y = (j + (b + 0.5) / S) * h;
+          if (cys.some(cy => (x - cx) ** 2 + (y - cy) ** 2 < R * R)) inside++;
+        }
+        v = inside / (S * S);
       }
-      v = inside / (S * S);
     } else if (A) {
       // standing-wave start: interface at y0 + A cos(kx)
       let s = 0;
