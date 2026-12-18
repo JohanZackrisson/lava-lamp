@@ -153,7 +153,7 @@ export const DEFAULTS: SimParams = {
   L: 0.1, H: 0.3, nx: 128,
 
   // liquids (SI units), cold starting values from docs/PLAN.md (temperature comes in milestone 3)
-  rho1: 1041.0684818481848, mu1: 0.04,   // wax blend at 20 °C (density solved so it crosses the liquid's at 50.4 °C)
+  rho1: 1084.7189097103917, mu1: 0.04,   // wax blend at 20 °C (density solved so it crosses the liquid's at 50.4 °C)
   rho2: 1025, mu2: 1.0e-3,     // water with about 30% propylene glycol
   sigma: 0.010,                // wax–liquid interfacial tension, lowered by surfactant (N/m)
   wetting: 1,                  // the glycol-water liquid wets the glass; the wax does not
@@ -167,8 +167,8 @@ export const DEFAULTS: SimParams = {
   Troom: 22, Tinit: 22,        // Mathmos: 20–24 °C rooms work best
   TinitSlope: 0, TinitWave: 0,
   Tref: 20,                    // rho1, rho2 are the densities at 20 °C
-  beta1: 1.0e-3, beta2: 5.0e-4,   // the wax expands twice as fast as the liquid, so the densities cross (at 50.4 °C)
-                                  // and the wax's buoyancy changes 0.53 kg/m³ per K (Walker's patent, US3570156: 0.12)
+  beta1: 2.0e-3, beta2: 2.0e-4,   // the wax expands ten times as fast as the liquid, so the densities cross (at 50.4 °C)
+                                  // and the wax's buoyancy changes 1.96 kg/m³ per K (Walker's patent, US3570156: 0.12)
 
   // wax behaviour (docs/PLAN.md, "Properties"; estimates to be tuned in milestone 6)
   Tsolid: 35, Tliquid: 42,     // melt range: low enough that wax cooled in the liquid (above 42 °C) stays
@@ -183,9 +183,9 @@ export const DEFAULTS: SimParams = {
   cp1: 2500, cp2: 3800,        // paraffin 2.1–2.9 J/g·K; water with 30% glycol (estimate)
   k1: 0.2, k2: 0.5,            // estimates
   thermalSpeedup: 1, realConduction: false,   // real time by default; a time-lapse speeds every heat process alike
-  lampPower: 35, lampEff: 0.5, lampWidth: 10,     // 35 W bulb (Mathmos Astro), half of it into the liquid, evenly over the base
-  hWall: 0,                    // the side glass alone: 1/(1/8 W/m²K air + 3 mm glass / 1.1 W/m·K) = 7.8; off by default
-  hCap: 52, hFan: 15,          // the top: the cap, and a fan on the top cooling zone
+  lampPower: 40, lampEff: 0.5, lampWidth: 10,     // 40 W bulb, half of it into the liquid, evenly over the base
+  hWall: 10,                   // the side glass: 1/(1/8 W/m²K air + 3 mm glass / 1.1 W/m·K) = 7.8, a little more
+  hCap: 20, hFan: 15,          // the top: the cap, and a fan on the top cooling zone
   baseCover: 0.1, heatZone: 0.1,
   coolZone: 0.1, coolWhole: true,
 

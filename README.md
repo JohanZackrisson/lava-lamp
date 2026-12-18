@@ -126,7 +126,7 @@ centres. The solvers report the heat stored above room temperature, the heat los
 hottest and coldest cell, and the page shows them.
 
 **Buoyancy.** Each liquid's density is `ρ_i(T) = ρ_i·(1 - β_i·(T - Tref))`, with `rho1`,
-`rho2` the densities at `Tref` = 20 °C and β of wax 1.0e-3 and liquid 5.0e-4 per K (Walker's
+`rho2` the densities at `Tref` = 20 °C and β of wax 2.0e-3 and liquid 2.0e-4 per K (Walker's
 patent gives 6.8e-4 and 5.7e-4; the larger gap makes buoyancy follow temperature more strongly). Gravity acts on the difference from a fixed reference density (the rest of the
 weight goes into the pressure), computed as a difference directly so 32-bit floats keep the
 parts per million that drive the flow. The pressure equation and the inertia use the full

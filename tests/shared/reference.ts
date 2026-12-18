@@ -20,5 +20,5 @@ export const WATER_OIL: Partial<SimParams> = {
 export const PREVIOUS_DEFAULTS: Partial<SimParams> = {
   thermalSpeedup: 1, realConduction: false, heatZone: 0.5, coolZone: 1 / 3, initLevel: 0.15, surfactant: 0.5,
   Tsolid: 40, Tliquid: 48, mushC: 1e7, meltShrink: 0,
-  rho1: 1028.5, mu1: 0.05, beta1: 6.8e-4, beta2: 5.7e-4, hFan: 0,
+  rho1: 1028.5, mu1: 0.05, beta1: 6.8e-4, beta2: 5.7e-4, hFan: 0, lampPower: 35, hWall: 0, hCap: 52,
 };
