@@ -20,7 +20,7 @@ export type PresetName = 'warm' | 'layers' | 'fast' | 'cold' | 'collide' | 'load
  *   fast: a time-lapse lamp: heat moves 30× faster (thermalSpeedup) while conduction stays real,
  *         so blobs keep cool skins and warm cores; a thinner pool, a 70 W bulb and the whole top
  *         third cooled, starting from one temperature profile shared by both liquids, 60 °C at the
- *         bottom falling 50 K/m upward. The wax melts at 35–42 °C (now the default too) so wax
+ *         bottom falling 50 K/m upward. The wax melts lower (35–42 °C instead of 40–48) so wax
  *         cooled at the top stays soft enough to sink. On a 128-wide grid wax goes up and
  *         comes back down about once a minute.
  *   cold: a lamp just switched on: everything at room temperature, the wax solid. Warming up
