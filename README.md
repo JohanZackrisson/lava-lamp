@@ -45,7 +45,7 @@ Milestones 1, 3 and 4 of 6 (see the build plan in docs/PLAN.md) are done:
   and the cap lose heat to the room, and the panel shows where the lamp settles. The defaults (from
   Zeta's lamp at 64 s): a pool 30% of the height, heat at its real speed (no time-lapse;
   set one with the slider), surfactant 0.15 (films between blobs drain 5.5× slower than clean ones), pockets and
-  specks under 9 cells removed. The wax wets the bottom, standing in for the coil.
+  specks under 64 cells (8 × 8) folded back into the wax nearby. The wax wets the bottom, standing in for the coil.
 
 Milestone 2, the lamp-shaped bottle, is parked: the first attempt (cells outside the glass made
 solid, a staircase wall) lets a flow start along the stepped walls in liquid that should stay

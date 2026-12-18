@@ -160,7 +160,8 @@ export const DEFAULTS: SimParams = {
   bottomWetting: 1,            // but the wax wets the bottom: it meets it at a small angle and spreads
   wallFilm: 0.1,               // enough to lift a drop resting against the glass off it in about 2 s
   filmDrainage: 1, surfactant: 0.15, blobEvery: 0.1,  // surfactant 0.15: films drain 5.5× slower than clean
-  minBubble: 9,                // a 3 × 3 cell pocket or speck and smaller is removed
+  minBubble: 64,               // pockets and specks under 8 × 8 cells are folded back into the body nearby: smaller ones are
+                               // shreds the grid cannot hold as drops, and real lamps do not show them
   g: 9.81,
 
   // heat (docs/PLAN.md, "Properties" and "Heat source at the bottom and cooling at the top")
