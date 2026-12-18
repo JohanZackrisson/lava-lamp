@@ -272,11 +272,14 @@ float Ftot(ivec2 c){
   return inside ? f : ghost(c, f);
 }
 // The middle of cell q's PLIC segment (cell units, relative to the centre of cell c) and its length.
+// Cells outside the grid have none, and the normals read the field clamped at the walls (not the
+// wetting ghosts): far simpler code, which the WebGPU engine needs (with Fc there, SwiftShader took
+// minutes to compile the kernel), and the fit is for bodies away from the walls anyway.
 bool segment(ivec2 q, ivec2 c, out vec2 p, out float len){
-  float f = Fc(q);
-  if (f <= 1e-3 || f >= 1.0-1e-3) return false;
-  float gx = (Fc(q+ivec2(1,1))+2.0*Fc(q+ivec2(1,0))+Fc(q+ivec2(1,-1))) - (Fc(q+ivec2(-1,1))+2.0*Fc(q+ivec2(-1,0))+Fc(q+ivec2(-1,-1)));
-  float gy = (Fc(q+ivec2(1,1))+2.0*Fc(q+ivec2(0,1))+Fc(q+ivec2(-1,1))) - (Fc(q+ivec2(1,-1))+2.0*Fc(q+ivec2(0,-1))+Fc(q+ivec2(-1,-1)));
+  float f = cellAt(tF,q);
+  if (f <= 1e-3 || f >= 1.0-1e-3 || any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, N))) return false;
+  float gx = (cellAt(tF,q+ivec2(1,1))+2.0*cellAt(tF,q+ivec2(1,0))+cellAt(tF,q+ivec2(1,-1))) - (cellAt(tF,q+ivec2(-1,1))+2.0*cellAt(tF,q+ivec2(-1,0))+cellAt(tF,q+ivec2(-1,-1)));
+  float gy = (cellAt(tF,q+ivec2(1,1))+2.0*cellAt(tF,q+ivec2(0,1))+cellAt(tF,q+ivec2(-1,1))) - (cellAt(tF,q+ivec2(1,-1))+2.0*cellAt(tF,q+ivec2(0,-1))+cellAt(tF,q+ivec2(-1,-1)));
   vec2 m = -vec2(gx,gy); float s = abs(m.x)+abs(m.y);
   if (s < 1e-9) return false;
   m /= s;
@@ -355,7 +358,7 @@ void main(){
         float kf = fittedCurvature(c, -vec2(gx,gy));
         if (kf != 0.0) k = kf;
       }
-      o = vec4(clamp(k, -1.0/h, 1.0/h), 1.0, 1.0, 0); return;
+      o = vec4(clamp(k, -1.0/h, 1.0/h), 1.0, 1.0, 1.0); return;    // w = 1: a small body (curvatureFill)
     }
   }
   float gx = (Fc(c+ivec2(1,1))+2.0*Fc(c+ivec2(1,0))+Fc(c+ivec2(1,-1))) - (Fc(c+ivec2(-1,1))+2.0*Fc(c+ivec2(-1,0))+Fc(c+ivec2(-1,-1)));
@@ -392,11 +395,37 @@ void main(){
 }`,
 
   // Replace fallback curvatures by a distance-weighted mean of height-function values within 2 cells.
+  // On a small body (K.w = 1), take out the part of the fitted curvature that pushes the body as a
+  // whole: the fit's small errors differ from side to side, and the net force they leave (the sum
+  // of κ·∇F over the body, which is exactly zero for a constant κ) drove a pocket 2 cells across
+  // off at a growing speed. κ − b·n, with b chosen so the sum is zero over the body (all of it lies
+  // within SMALL cells, as curvature checked), keeps the pull that rounds it and no push.
   curvatureFill: HEADER + `
-uniform sampler2D tK;
+#define SMALL ${SMALL_BODY}
+uniform sampler2D tK, tF;
+vec2 gradF(ivec2 q){ return 0.5*vec2(cellAt(tF,q+ivec2(1,0)) - cellAt(tF,q-ivec2(1,0)), cellAt(tF,q+ivec2(0,1)) - cellAt(tF,q-ivec2(0,1))); }
 void main(){
   ivec2 c = ivec2(gl_FragCoord.xy);
   vec4 k = texelFetch(tK,c,0);
+  if (k.w > 0.0) {
+    vec2 r = vec2(0.0); float mxx = 0.0, mxy = 0.0, myy = 0.0;
+    for (int dy=-SMALL; dy<=SMALL; dy++) for (int dx=-SMALL; dx<=SMALL; dx++){
+      ivec2 q = c+ivec2(dx,dy);
+      if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, N))) continue;
+      vec4 kk = texelFetch(tK,q,0);
+      if (kk.w <= 0.0) continue;
+      vec2 g = gradF(q); float gl = length(g);
+      if (gl < 1e-6) continue;
+      r += kk.x*g; mxx += g.x*g.x/gl; mxy += g.x*g.y/gl; myy += g.y*g.y/gl;
+    }
+    float det = mxx*myy - mxy*mxy;
+    vec2 g = gradF(c); float gl = length(g);
+    if (det > 1e-12 && gl > 1e-6) {
+      vec2 b = vec2(myy*r.x - mxy*r.y, mxx*r.y - mxy*r.x)/det;
+      k.x -= dot(b, g/gl);
+    }
+    o = k; return;
+  }
   if (k.y == 0.0 || k.z > 0.0) { o = k; return; }
   float s = 0.0, w = 0.0;
   for (int dy=-2; dy<=2; dy++) for (int dx=-2; dx<=2; dx++){

@@ -313,11 +313,14 @@ fn youngs(q: vec2i) -> vec2f {
   let gy = (Fc(q+vec2i(1,1)) + 2.0*Fc(q+vec2i(0,1)) + Fc(q+vec2i(-1,1))) - (Fc(q+vec2i(1,-1)) + 2.0*Fc(q+vec2i(0,-1)) + Fc(q+vec2i(-1,-1)));
   return -vec2f(gx, gy);
 }
-// the middle of cell q's PLIC segment relative to the centre of cell c (xy, cell units) and its length (z); z = 0: none
+// the middle of cell q's PLIC segment relative to the centre of cell c (xy, cell units) and its length (z); z = 0: none.
+// Reads the field clamped at the walls, not Fc with its ghosts: with Fc, SwiftShader took minutes to compile this kernel.
 fn segment(q: vec2i, c: vec2i) -> vec3f {
-  let f = Fc(q);
-  if (f <= 1e-3 || f >= 1.0 - 1e-3) { return vec3f(0.0); }
-  var m = youngs(q); let s = abs(m.x) + abs(m.y);
+  let f = cellAt(q);
+  if (f <= 1e-3 || f >= 1.0 - 1e-3 || any(q < vec2i(0)) || q.x >= grid.nx || q.y >= grid.ny) { return vec3f(0.0); }
+  let gx = (cellAt(q+vec2i(1,1)) + 2.0*cellAt(q+vec2i(1,0)) + cellAt(q+vec2i(1,-1))) - (cellAt(q+vec2i(-1,1)) + 2.0*cellAt(q+vec2i(-1,0)) + cellAt(q+vec2i(-1,-1)));
+  let gy = (cellAt(q+vec2i(1,1)) + 2.0*cellAt(q+vec2i(0,1)) + cellAt(q+vec2i(-1,1))) - (cellAt(q+vec2i(1,-1)) + 2.0*cellAt(q+vec2i(0,-1)) + cellAt(q+vec2i(-1,-1)));
+  var m = -vec2f(gx, gy); let s = abs(m.x) + abs(m.y);
   if (s < 1e-9) { return vec3f(0.0); }
   m = m / s;
   let m1 = abs(m.x); let m2 = abs(m.y); let a = lineConstant(m1, m2, f);
@@ -335,11 +338,14 @@ fn segment(q: vec2i, c: vec2i) -> vec3f {
 fn fittedCurvature(c: vec2i, m: vec2f, h: f32) -> f32 {
   var S1 = 0.0; var Sx = 0.0; var Sy = 0.0; var Sxx = 0.0; var Sxy = 0.0; var Syy = 0.0; var Sz = 0.0; var Sxz = 0.0; var Syz = 0.0;
   var n = 0;
-  for (var dy = -${SMALL_FIT}; dy <= ${SMALL_FIT}; dy++) { for (var dx = -${SMALL_FIT}; dx <= ${SMALL_FIT}; dx++) {
+  // the reach comes through a value the compiler cannot fold, so it keeps these loops as loops (unrolled,
+  // they made the shader so large that SwiftShader took minutes over it)
+  let R = select(${SMALL_FIT}, 0, grid.nx < 0);
+  for (var dy = -R; dy <= R; dy++) { for (var dx = -R; dx <= R; dx++) {
     let sg = segment(c + vec2i(dx, dy), c);
     if (sg.z <= 0.0) { continue; }
     let p = sg.xy; let z = dot(p, p);
-    let t = max(0.0, 1.0 - z / f32(${SMALL_FIT} * ${SMALL_FIT}));
+    let t = max(0.0, 1.0 - z / f32(R * R));
     let w = sg.z * exp(-z / (2.0 * ${SMALL_FIT_SIGMA} * ${SMALL_FIT_SIGMA})) * t * t;
     if (w <= 0.0) { continue; }
     S1 += w; Sx += w * p.x; Sy += w * p.y; Sxx += w * p.x * p.x; Sxy += w * p.x * p.y; Syy += w * p.y * p.y;
@@ -384,7 +390,7 @@ fn fittedCurvature(c: vec2i, m: vec2f, h: f32) -> f32 {
     if (A > 0.5 && other < 0.02) {
       var k = select(-1.0, 1.0, rmax < 0.02) / (h * sqrt(A / 3.14159265));
       if (${SMALL_FIT} > 0) { let kf = fittedCurvature(c, youngs(c), h); if (kf != 0.0) { k = kf; } }
-      Kout[o] = vec4f(clamp(k, -1.0 / h, 1.0 / h), 1.0, 1.0, 0.0); return;
+      Kout[o] = vec4f(clamp(k, -1.0 / h, 1.0 / h), 1.0, 1.0, 1.0); return;   // w = 1: a small body (curvatureFill)
     }
   }
   let gx = (Fc(c+vec2i(1,1)) + 2.0*Fc(c+vec2i(1,0)) + Fc(c+vec2i(1,-1))) - (Fc(c+vec2i(-1,1)) + 2.0*Fc(c+vec2i(-1,0)) + Fc(c+vec2i(-1,-1)));
@@ -420,11 +426,34 @@ fn fittedCurvature(c: vec2i, m: vec2f, h: f32) -> f32 {
   Kout[o] = vec4f(kappa, select(0.02, 1.0, ok), select(0.0, 1.0, ok), 0.0);`),
 };
 KERNELS.curvatureFill = {
-  bindings: [['grid', 'grid'], ['Kin', 'read4'], ['Kout', 'write4']],
-  src: onGrid(`
+  // and on a small body (K.w = 1) takes out the part of the fitted curvature that pushes it as a whole (see the WebGL kernel)
+  bindings: [['grid', 'grid'], ['Kin', 'read4'], ['Fs', 'read'], ['Kout', 'write4']],
+  src: CELL_AT + `
+fn gradF(q: vec2i) -> vec2f { return 0.5 * vec2f(cellAt(q + vec2i(1, 0)) - cellAt(q - vec2i(1, 0)), cellAt(q + vec2i(0, 1)) - cellAt(q - vec2i(0, 1))); }
+` + onGrid(`
   if (c.x >= nx || c.y >= ny) { return; }
   let o = c.x + c.y * nx;
-  let k = Kin[o];
+  var k = Kin[o];
+  if (k.w > 0.0) {
+    var r = vec2f(0.0); var mxx = 0.0; var mxy = 0.0; var myy = 0.0;
+    let S = select(${SMALL_BODY}, 0, nx < 0);   // not folded, so not unrolled (see fittedCurvature)
+    for (var dy = -S; dy <= S; dy++) { for (var dx = -S; dx <= S; dx++) {
+      let q = c + vec2i(dx, dy);
+      if (any(q < vec2i(0)) || q.x >= nx || q.y >= ny) { continue; }
+      let kk = Kin[q.x + q.y * nx];
+      if (kk.w <= 0.0) { continue; }
+      let g = gradF(q); let gl = length(g);
+      if (gl < 1e-6) { continue; }
+      r += kk.x * g; mxx += g.x * g.x / gl; mxy += g.x * g.y / gl; myy += g.y * g.y / gl;
+    } }
+    let det = mxx * myy - mxy * mxy;
+    let g = gradF(c); let gl = length(g);
+    if (det > 1e-12 && gl > 1e-6) {
+      let b = vec2f(myy * r.x - mxy * r.y, mxx * r.y - mxy * r.x) / det;
+      k.x -= dot(b, g / gl);
+    }
+    Kout[o] = k; return;
+  }
   if (k.y == 0.0 || k.z > 0.0) { Kout[o] = k; return; }
   var s = 0.0; var w = 0.0;
   for (var dy = -2; dy <= 2; dy++) { for (var dx = -2; dx <= 2; dx++) {
