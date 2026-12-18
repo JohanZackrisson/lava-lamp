@@ -2,6 +2,7 @@
 import SimulationStage from './components/SimulationStage.vue';
 import ControlPanel from './components/ControlPanel.vue';
 import InfoCards from './components/InfoCards.vue';
+import BuoyancyPlot from './components/BuoyancyPlot.vue';
 </script>
 
 <template>
@@ -14,7 +15,7 @@ import InfoCards from './components/InfoCards.vue';
     </p>
   </header>
   <main>
-    <div><SimulationStage /></div>
+    <div><SimulationStage /><BuoyancyPlot /></div>
     <ControlPanel />
   </main>
   <InfoCards />
