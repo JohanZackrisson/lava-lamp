@@ -11,9 +11,9 @@ export type PresetName = 'warm' | 'layers' | 'fast' | 'cold' | 'collide' | 'load
 /**
  * Starting states:
  *   warm: a lamp that has been on for hours: both liquids at the temperature where the bulb's
- *         heat balances the losses to the room (warmEquilibrium), the wax molten and lighter than
- *         the liquid, so it lifts off at once. With strong cooling that temperature can fall below
- *         the crossover (about 50 °C), and then the wax stays down.
+ *         heat balances the losses to the room (warmEquilibrium). If that is below the crossover,
+ *         the wax starts at the crossover and the liquid 2 °C under it, so the wax is a little
+ *         lighter and lifts off at once.
  *   layers: as warm, with a second wax layer under the cap, so the bulb's heating and the cap's
  *         cooling act on wax from the start: the bottom wax rises, and the top layer sinks once
  *         the cap has cooled it below the crossover. A small ripple on the pool breaks the symmetry.
@@ -71,7 +71,7 @@ export const settings = reactive({
   /** buoyancy: expansion of the wax and of the liquid (1/K), and the temperature where their
    *  densities cross (°C); the wax density rho1 follows from these */
   beta1: DEFAULTS.beta1, beta2: DEFAULTS.beta2, crossover: crossoverTemperature(DEFAULTS),
-  wetting: DEFAULTS.wetting, wallFilm: DEFAULTS.wallFilm,
+  wetting: DEFAULTS.wetting, wallFilm: DEFAULTS.wallFilm, bottomWetting: DEFAULTS.bottomWetting ?? 1,
   /** heat: bulb power (W), room temperature (°C), cooling of the side glass and of the cap, and
    *  extra cooling of the cap and the top third (W/m²·K) */
   lampPower: DEFAULTS.lampPower, Troom: DEFAULTS.Troom, hWall: DEFAULTS.hWall, hCap: DEFAULTS.hCap, hFan: DEFAULTS.hFan,
@@ -129,7 +129,7 @@ function liveParams(): Partial<SimParams> {
     rho1: settings.rho1, mu1: settings.mu1, rho2: settings.rho2, mu2: settings.mu2, sigma: settings.sigma, sigmaSlope: settings.sigmaSlope,
     filmDrainage: settings.filmDrainage, surfactant: settings.surfactant, minBubble: settings.minBubble,
     beta1: settings.beta1, beta2: settings.beta2,
-    wetting: settings.wetting, wallFilm: settings.wallFilm, cfl: settings.cfl, capf: settings.capf,
+    wetting: settings.wetting, wallFilm: settings.wallFilm, bottomWetting: settings.bottomWetting, cfl: settings.cfl, capf: settings.capf,
     lampPower: settings.lampPower, Troom: settings.Troom, hWall: settings.hWall, hCap: settings.hCap, hFan: settings.hFan,
     thermalSpeedup: settings.thermalSpeedup, realConduction: settings.realConduction, k1: settings.k1, k2: settings.k2,
     coolZone: settings.coolZone, coolWhole: settings.coolWhole, heatZone: settings.heatZone,
@@ -163,6 +163,11 @@ function startTemperatures(): Partial<SimParams> {
   if (settings.preset === 'collide') return { Tinit: settings.crossover, TinitSlope: 0, TinitWax: undefined, collideDT: 5 };
   const p = { ...DEFAULTS, ...liveParams(), ...presetParams(), L: settings.L, H: settings.H, nx: settings.nx };
   const Teq = warmEquilibrium(p, gridLayout(p).Hs);
+  // the warmed-up lamp settling below the crossover: the wax at the crossover and the liquid 2 °C
+  // under it (or at the settled temperature, if warmer), so the wax is a little lighter and goes up
+  // first thing. Settling above the crossover, both start there and the wax is lighter anyway.
+  const Tc = settings.crossover;
+  if (settings.preset === 'warm' && Teq < Tc) return { Tinit: Math.max(Teq, Tc - 2), TinitSlope: 0, TinitWax: Tc };
   return { Tinit: Teq, TinitSlope: 0, TinitWax: undefined };   // wax and liquid at one temperature
 }
 
@@ -195,7 +200,7 @@ export function applyPreset(name: PresetName): void {
 /** The controls' values for a set of parameters (the crossover from the densities). */
 function controlsFor(p: SimParams): Partial<typeof settings> {
   return {
-    rho2: p.rho2, mu1: p.mu1, mu2: p.mu2, sigma: p.sigma, sigmaSlope: p.sigmaSlope, filmDrainage: p.filmDrainage ?? DEFAULTS.filmDrainage, surfactant: p.surfactant ?? DEFAULTS.surfactant, minBubble: p.minBubble ?? DEFAULTS.minBubble, wetting: p.wetting, wallFilm: p.wallFilm ?? 0,
+    rho2: p.rho2, mu1: p.mu1, mu2: p.mu2, sigma: p.sigma, sigmaSlope: p.sigmaSlope, filmDrainage: p.filmDrainage ?? DEFAULTS.filmDrainage, surfactant: p.surfactant ?? DEFAULTS.surfactant, minBubble: p.minBubble ?? DEFAULTS.minBubble, wetting: p.wetting, wallFilm: p.wallFilm ?? 0, bottomWetting: p.bottomWetting ?? 0,
     beta1: p.beta1, beta2: p.beta2, crossover: crossoverTemperature(p),
     lampPower: p.lampPower, Troom: p.Troom, hWall: p.hWall, hCap: p.hCap, hFan: p.hFan, L: p.L, H: p.H, nx: p.nx, initLevel: p.initLevel,
     initWaveAmp: p.initWaveAmp ?? 0,
@@ -219,7 +224,7 @@ function useSettings(file: LampSettings, preset: PresetName): void {
 watch(() => [settings.crossover, settings.beta1, settings.beta2, settings.rho2], () => {
   settings.rho1 = waxDensityForCrossover({ ...DEFAULTS, ...settings }, settings.crossover);
 }, { flush: 'sync' });
-watch(() => [settings.beta1, settings.beta2, settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.sigmaSlope, settings.filmDrainage, settings.surfactant, settings.minBubble, settings.wetting, settings.wallFilm, settings.cfl, settings.capf,
+watch(() => [settings.beta1, settings.beta2, settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.sigmaSlope, settings.filmDrainage, settings.surfactant, settings.minBubble, settings.wetting, settings.wallFilm, settings.bottomWetting, settings.cfl, settings.capf,
   settings.lampPower, settings.Troom, settings.hWall, settings.hCap, settings.hFan, settings.thermalSpeedup, settings.realConduction, settings.k1, settings.k2, settings.coolZone, settings.coolWhole, settings.heatZone], applyLive);
 // the heated and cooled zones may not overlap: the one moved last pushes the other back
 watch(() => settings.heatZone, v => { if (v + settings.coolZone > 0.95) settings.coolZone = Math.max(0.05, 0.95 - v); }, { flush: 'sync' });

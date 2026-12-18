@@ -380,11 +380,11 @@ export class WebGPUSim implements Solver {
     a.set([p.Troom, lampPeakFlux(p, this.nx, this.ny, this.h), p.lampWidth * p.L, p.baseCover * this.Hs], 28);
     a.set([p.hWall, p.hCap, p.hFan, 0], 32);
     a.set([th.k1, th.k2, th.rc1, th.rc2], 36);
-    a.set([p.beta1, p.beta2, p.Tref, 0], 40);
+    a.set([p.beta1, p.beta2, p.Tref, p.meltShrink ?? 0], 40);
     a.set([p.rho1 - rho0, p.rho2 - rho0, 0, 0], 44);
     a.set([p.Tsolid, p.Tliquid, th.latV, p.mushC], 48);
     a.set([p.mushEps, p.Tmu, p.muSlope1, p.muSlope2], 52);
-    a.set([p.sigmaSlope, p.wallFilm ?? 0, 0, 0], 56);
+    a.set([p.sigmaSlope, p.wallFilm ?? 0, p.bottomWetting ?? 0, 0], 56);
     this.dev.queue.writeBuffer(this.paramsUniform, 0, a);
   }
 

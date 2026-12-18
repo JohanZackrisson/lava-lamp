@@ -145,6 +145,7 @@ function copyProfile() {
       <RangeControl v-model="liquidViscosity" label="Viscosity" :min="0.5" :max="10" :step="0.1" :format="v => v.toFixed(1) + ' mPa·s'" />
       <RangeControl v-model="settings.wetting" label="Liquid wets the glass" :min="0" :max="1" :step="0.05" :format="v => (v * 100).toFixed(0) + '%'" />
       <RangeControl v-model="settings.wallFilm" label="Liquid film on the glass" :min="0" :max="0.5" :step="0.01" :format="v => v.toFixed(2) + ' σ/h'" />
+      <RangeControl v-model="settings.bottomWetting" label="Wax wets the bottom" :min="0" :max="1" :step="0.05" :format="v => v ? (v * 100).toFixed(0) + '%' : 'no (like the glass)'" />
       <p class="note">
         The liquid's film on the glass pushes wax touching a side wall off it, so a thin layer of
         liquid stays between them, as in a real lamp; at 0 wax resting against the glass stays

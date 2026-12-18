@@ -25,6 +25,8 @@ export interface SimParams {
    * the wax off the glass. At 0 the surface meets the wall at 90° and the wax can cling to it.
    */
   wetting: number;
+  /** How far the wax wets the bottom of the container (0: as the side glass, 1: wax spreads on it). */
+  bottomWetting?: number;
   /**
    * The liquid's film on the side glass: wax in the cells touching a side wall is pushed off it
    * with a pressure wallFilm·σ/h (the Laplace pressure of a feature one cell across), so a thin
@@ -82,6 +84,11 @@ export interface SimParams {
    * Voller & Prakash (1987).
    */
   Tsolid: number; Tliquid: number; latent: number; mushC: number; mushEps: number;
+  /**
+   * Set wax is denser than molten wax: by meltShrink·(1-fl) of rho1 (paraffin shrinks 10–15% as it
+   * sets). It keeps a lamp's cold cake on the bottom until it melts, and makes a blob that sets sink.
+   */
+  meltShrink?: number;
   /**
    * Viscosities fall exponentially with temperature: mu_i(T) = mu_i·exp(-muSlope_i·(T - Tmu)),
    * with mu1, mu2 the values at Tmu. The wax's is held at its Tliquid value below Tliquid (the drag
@@ -146,12 +153,13 @@ export const DEFAULTS: SimParams = {
   L: 0.1, H: 0.3, nx: 128,
 
   // liquids (SI units), cold starting values from docs/PLAN.md (temperature comes in milestone 3)
-  rho1: 1028.5, mu1: 0.05,     // wax blend at 20 °C (density solved so it crosses the liquid's at 50 °C)
+  rho1: 1084.7189097103917, mu1: 0.04,   // wax blend at 20 °C (density solved so it crosses the liquid's at 50.4 °C)
   rho2: 1025, mu2: 1.0e-3,     // water with about 30% propylene glycol
   sigma: 0.010,                // wax–liquid interfacial tension, lowered by surfactant (N/m)
   wetting: 1,                  // the glycol-water liquid wets the glass; the wax does not
+  bottomWetting: 1,            // but the wax wets the bottom: it meets it at a small angle and spreads
   wallFilm: 0.1,               // enough to lift a drop resting against the glass off it in about 2 s
-  filmDrainage: 1, surfactant: 0.1, blobEvery: 0.1,   // surfactant 0.1: films drain 3.6× slower than clean
+  filmDrainage: 1, surfactant: 0.15, blobEvery: 0.1,  // surfactant 0.15: films drain 5.5× slower than clean
   minBubble: 9,                // a 3 × 3 cell pocket or speck and smaller is removed
   g: 9.81,
 
@@ -159,26 +167,27 @@ export const DEFAULTS: SimParams = {
   Troom: 22, Tinit: 22,        // Mathmos: 20–24 °C rooms work best
   TinitSlope: 0, TinitWave: 0,
   Tref: 20,                    // rho1, rho2 are the densities at 20 °C
-  beta1: 6.8e-4, beta2: 5.7e-4,   // Walker's patent (US3570156): the wax expands faster, so the densities cross at 50 °C
+  beta1: 2.0e-3, beta2: 2.0e-4,   // the wax expands ten times as fast as the liquid, so the densities cross (at 50.4 °C)
+                                  // and the wax's buoyancy changes 1.96 kg/m³ per K (Walker's patent, US3570156: 0.12)
 
   // wax behaviour (docs/PLAN.md, "Properties"; estimates to be tuned in milestone 6)
   Tsolid: 35, Tliquid: 42,     // melt range: low enough that wax cooled in the liquid (above 42 °C) stays
                                // molten and sinks; the patents give fluid at 45–50 °C
   latent: 2.0e5,               // paraffin 200–220 J/g
-  mushC: 0, mushEps: 0.1,      // no drag: set wax is never held in place, a cold blob still sinks (it
-                               // stays as viscous as at Tliquid); 1e7 held solid wax still
+  meltShrink: 0.1,             // set wax 10% denser than molten: the cold cake stays down until it melts
+  mushC: 1e7, mushEps: 0.1,    // solid wax creeps at under a micrometre per second
   Tmu: 50,                     // mu1, mu2 and sigma are the values at 50 °C
   muSlope1: 0.03,              // molten wax: viscosity halves every 23 K (estimate)
   muSlope2: 0.025,             // water with 30% glycol: about 2 mPa·s at 20 °C, 1 at 50
   sigmaSlope: 0.01,            // 1% per K: 1e-4 N/m per K, typical of oil–water interfaces
   cp1: 2500, cp2: 3800,        // paraffin 2.1–2.9 J/g·K; water with 30% glycol (estimate)
   k1: 0.2, k2: 0.5,            // estimates
-  thermalSpeedup: 1, realConduction: true,    // real time by default; with a time-lapse, conduction stays at its real rate
-  lampPower: 35, lampEff: 0.5, lampWidth: 10,     // 35 W bulb (Mathmos Astro), half of it into the liquid, evenly over the base
-  hWall: 0,                    // the side glass alone: 1/(1/8 W/m²K air + 3 mm glass / 1.1 W/m·K) = 7.8; off by default
-  hCap: 52, hFan: 0,           // the top: chosen so the lamp still settles near 55 °C with the side glass off
+  thermalSpeedup: 1, realConduction: false,   // real time by default; a time-lapse speeds every heat process alike
+  lampPower: 40, lampEff: 0.5, lampWidth: 10,     // 40 W bulb, half of it into the liquid, evenly over the base
+  hWall: 10,                   // the side glass: 1/(1/8 W/m²K air + 3 mm glass / 1.1 W/m·K) = 7.8, a little more
+  hCap: 20, hFan: 15,          // the top: the cap, and a fan on the top cooling zone
   baseCover: 0.1, heatZone: 0.1,
-  coolZone: 0.15, coolWhole: true,
+  coolZone: 0.1, coolWhole: true,
 
   // numerics
   cfl: 0.5,                    // advective Courant number (the interface advection needs ≤ 0.5)
