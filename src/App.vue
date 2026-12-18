@@ -11,8 +11,7 @@ import HeatBalance from './components/HeatBalance.vue';
     <h1>Lava lamp</h1>
     <p>
       A lava lamp in two dimensions: wax in water with glycol, heated by a bulb at the bottom and
-      cooled at the top. Warm wax expands, gets lighter than the water and rises; it cools at the
-      top, gets heavier and sinks.
+      cooled at the top.
     </p>
   </header>
   <main>
