@@ -162,9 +162,11 @@ export const DEFAULTS: SimParams = {
   beta1: 6.8e-4, beta2: 5.7e-4,   // Walker's patent (US3570156): the wax expands faster, so the densities cross at 50 °C
 
   // wax behaviour (docs/PLAN.md, "Properties"; estimates to be tuned in milestone 6)
-  Tsolid: 40, Tliquid: 48,     // melt range; the patents give fluid at 45–50 °C
+  Tsolid: 35, Tliquid: 42,     // melt range: low enough that wax cooled in the liquid (above 42 °C) stays
+                               // molten and sinks; the patents give fluid at 45–50 °C
   latent: 2.0e5,               // paraffin 200–220 J/g
-  mushC: 1e7, mushEps: 0.1,    // solid wax creeps at under a micrometre per second
+  mushC: 0, mushEps: 0.1,      // no drag: set wax is never held in place, a cold blob still sinks (it
+                               // stays as viscous as at Tliquid); 1e7 held solid wax still
   Tmu: 50,                     // mu1, mu2 and sigma are the values at 50 °C
   muSlope1: 0.03,              // molten wax: viscosity halves every 23 K (estimate)
   muSlope2: 0.025,             // water with 30% glycol: about 2 mPa·s at 20 °C, 1 at 50
@@ -473,9 +475,10 @@ export function initialVolumeFraction(p: SimParams, nx: number, ny: number, h: n
     let v: number;
     if (p.init === 'drop' || p.init === 'collide') {
       // circular drop of wax, radius dropR, centred at (dropX·L, dropY·Hs), the middle by default;
-      // 'collide': two of them on the centre line, at a quarter and three quarters of the height
+      // 'collide': two of them on the centre line, 3 radii above and below the middle (4 radii of liquid
+      // between them), so they meet within seconds whatever the container's height
       const R = p.dropR, cx = (p.dropX ?? 0.5) * L;
-      const cys = p.init === 'collide' ? [0.25 * Hs, 0.75 * Hs] : [(p.dropY ?? 0.5) * Hs];
+      const cys = p.init === 'collide' ? [0.5 * Hs - 3 * R, 0.5 * Hs + 3 * R] : [(p.dropY ?? 0.5) * Hs];
       let inside = 0;
       for (let a = 0; a < S; a++) for (let b = 0; b < S; b++) {
         const x = (i + (a + 0.5) / S) * h, y = (j + (b + 0.5) / S) * h;

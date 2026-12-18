@@ -5,9 +5,10 @@ import {
   PRESETS, applyPreset, hud, loadSettingsFile, loadSnapshotFile, rememberSnapshot, restart, restoreSnapshot, runProfile, saveSettingsFile, saveSnapshotFile,
   settings, toggleEngine, usingWebGLOnly, type PresetName,
 } from '../controller';
-import { DEFAULTS, buoyancySensitivity, gridLayout, tensionRange, warmEquilibrium, type ViewMode } from '../sim';
+import { DEFAULTS, buoyancySensitivity, gridLayout, warmEquilibrium, type ViewMode } from '../sim';
 import RangeControl from './RangeControl.vue';
 import SegmentedControl from './SegmentedControl.vue';
+import TensionNow from './TensionNow.vue';
 
 const presets = Object.entries(PRESETS) as [PresetName, (typeof PRESETS)[PresetName]][];
 const views: { value: ViewMode; label: string }[] = [
@@ -33,9 +34,6 @@ const settlesAt = computed(() => {
   return warmEquilibrium(p, gridLayout(p).Hs);
 });
 
-// the wax's surface tension at the coldest and hottest places in the lamp now (mN/m)
-const tensionNow = computed(() => hud.Tmax > hud.Tmin
-  ? tensionRange({ ...DEFAULTS, ...settings }, hud.Tmin, hud.Tmax) : null);
 const mN = (v: number) => (v * 1000).toFixed(v < 0.001 ? 2 : 1) + ' mN/m';
 
 const fileInput = ref<HTMLInputElement | null>(null);
@@ -119,8 +117,7 @@ function copyProfile() {
       <RangeControl v-model="settings.sigma" :label="`Wax surface tension (at ${DEFAULTS.Tmu} °C)`" log :min="0.0005" :max="0.05" :step="0.01" :format="mN" />
       <RangeControl v-model="settings.sigmaSlope" label="Change with temperature" :min="0" :max="0.03" :step="0.0005" :format="v => '−' + (v * 100).toFixed(2) + ' %/°C'" />
       <p class="note">
-        <template v-if="tensionNow">Now <b>{{ mN(tensionNow.cold) }}</b> at the coldest ({{ hud.Tmin.toFixed(1) }} °C)
-          to <b>{{ mN(tensionNow.hot) }}</b> at the hottest ({{ hud.Tmax.toFixed(1) }} °C). </template>
+        <TensionNow />
         The default is 10 mN/m; oil and water is about 30–50, and soaps (surfactants) lower it.
         Higher tension keeps blobs rounder and helps them bounce off each other; lower tension
         lets them stretch and break up. It never falls below a tenth of the set value.

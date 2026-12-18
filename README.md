@@ -27,7 +27,7 @@ Milestones 1, 3 and 4 of 6 (see the build plan in docs/PLAN.md) are done:
   (everything at 45 °C) the bulb heats the bottom of the pool, plumes of wax rise, and after
   about two and a half minutes the whole pool lifted off the bottom, as the wax was as runny cold
   as warm. Milestone 5 (under way) fixes that.
-- **5, first part:** the wax melts. It is solid below 40 °C and fully molten at 48 °C, takes
+- **5, first part:** the wax melts. It is solid below 35 °C and fully molten at 42 °C, takes
   200 J/g of latent heat to melt, and solid or part-melted wax is held in place (the
   enthalpy–porosity method). Molten wax and the liquid thin as they warm, and the interfacial
   tension falls. The bulb's heat now comes in through the whole base: the bottom and the bottom
@@ -133,18 +133,19 @@ parts per million that drive the flow. The pressure equation and the inertia use
 density.
 
 **Melting.** The enthalpy–porosity method (Voller & Prakash 1987). The wax's molten fraction
-`fl` rises linearly from 0 at `Tsolid` (40 °C) to 1 at `Tliquid` (48 °C). Conduction adds heat
+`fl` rises linearly from 0 at `Tsolid` (35 °C) to 1 at `Tliquid` (42 °C). Conduction adds heat
 as enthalpy: across the melt range the latent heat (200 J/g) raises the heat capacity tenfold,
 and a step that crosses `Tsolid` or `Tliquid` is split there, so exactly the heat conducted in
 goes in. Solid and mushy wax feel a drag `mushC·(1-fl)²/(fl³+mushEps)` per unit volume, applied
 implicitly in the momentum step and in the pressure equation's coefficients (so the projection
 sees solid wax as a very heavy liquid): solid wax creeps at under a micrometre per second, molten
-wax moves freely. The model holds solid wax where it is, as in a lamp's frozen pool; a blob that
-cooled below 40 °C mid-liquid would hang there rather than sink, which in a working lamp does
-not happen (the liquid stays above 40 °C).
+wax moves freely. By default the drag is off (`mushC` 0): set wax is never held in place, so a blob that cools in
+the liquid sinks instead of hanging there, and a frozen pool stays at the bottom only because it is
+heavy. With `mushC` 1e7 solid wax is held still as described. The melt range was lowered from
+40–48 °C to 35–42 °C so that wax cooled in a working lamp's liquid (above 42 °C) stays molten and sinks.
 
 **Viscosity and tension with temperature.** `mu_i(T) = mu_i·exp(-muSlope_i·(T - 50 °C))` (wax
-halves about every 23 K, held at its 48 °C value below that; the liquid goes from about 2 mPa·s
+halves about every 23 K, held at its 42 °C value below that; the liquid goes from about 2 mPa·s
 at 20 °C to 1 at 50), and `sigma(T) = sigma·(1 - 0.01·(T - 50 °C))` (1e-4 N/m per K). The Marangoni force of a
 varying tension is not included yet.
 
