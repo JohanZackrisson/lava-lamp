@@ -142,11 +142,24 @@ export interface SimParams {
 
 /**
  * Bodies too small for height-function curvature (a drop of wax or a pocket of liquid that fits
- * within this many cells of an interface cell, so about this many cells across or less) get the
- * curvature of the circle of the same area instead (both engines' curvature kernels). 10 keeps a
- * 3 mm water bubble (8 cells across) inside a wax drop still; 8 left it half on each method.
+ * within this many cells of an interface cell, so about this many cells across or less) get their
+ * curvature from a circle fitted to their own interface instead (both engines' curvature
+ * kernels). 10 keeps a 3 mm water bubble (8 cells across) inside a wax drop still; 8 left it half
+ * on each method.
  */
 export const SMALL_BODY = 10;
+/**
+ * The fit on those bodies: a least-squares circle through the middles of the PLIC segments within
+ * SMALL_FIT cells, weighted by each segment's length and a Gaussian of its distance (SMALL_FIT_SIGMA
+ * cells) tapered to zero at SMALL_FIT. On a small drop it sees the whole drop and gives its circle;
+ * on a deformed one it follows the local shape, so surface tension pulls it back to round. (The
+ * circle of the same area everywhere, used before, has no such pull: a 2 mm drop rising on the
+ * default grid was pressed into a sheet 4–9 times wider than tall and rose at 9 mm/s instead of
+ * about 20.) 5 and 2.5 keep a drop of 1–2 mm at rest to under 3e-5 m/s; a sharper or untapered
+ * weight let the set of segments jump and stirred it at up to 2e-2 m/s.
+ */
+export const SMALL_FIT = 5;
+export const SMALL_FIT_SIGMA = '2.5';
 
 export const DEFAULTS: SimParams = {
   // container (m): width L, height H, and grid resolution (cells across the width)

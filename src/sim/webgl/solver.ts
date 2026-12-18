@@ -224,7 +224,7 @@ export class WebGLSim implements Solver {
     if (blobs) this.colourTension(Fnew);
     else {
       k.run('curvature', this.Kraw, { N, h, tF: Fnew, tFt: Fnew, wetting: this.p.wetting, bottomWet: this.p.bottomWetting ?? 0 });
-      k.run('curvatureFill', this.K, { N, h, tK: this.Kraw });
+      k.run('curvatureFill', this.K, { N, h, tK: this.Kraw, tF: Fnew });
     }
     this.densityCoefficients(Fnew, dt);
 
@@ -283,7 +283,7 @@ export class WebGLSim implements Solver {
     this.C.forEach((Ck, c) => {
       if (!this.blobs.active[c]) return;
       k.run('curvature', this.Kraw, { N, h, tF: Ck[0], tFt: Ftotal, wetting: p.wetting, bottomWet: p.bottomWetting ?? 0 });
-      k.run('curvatureFill', this.K, { N, h, tK: this.Kraw });
+      k.run('curvatureFill', this.K, { N, h, tK: this.Kraw, tF: Ck[0] });
       k.run('tension', this.Ten[1], { N, h, tC: Ck[0], tK: this.K, tT: this.T[0], tTen: this.Ten[0], accumulate: first ? 0 : 1,
         sigma: p.sigma, sigSlope: p.sigmaSlope, Tmu: p.Tmu });
       this.Ten.reverse();
@@ -478,7 +478,7 @@ export class WebGLSim implements Solver {
       const vof = time(() => this.advectInterface(dt, false));
       const curvature = time(() => {
         k.run('curvature', this.Kraw, { N, h, tF: this.F[0], tFt: this.F[0], wetting: this.p.wetting, bottomWet: this.p.bottomWetting ?? 0 });
-        k.run('curvatureFill', this.K, { N, h, tK: this.Kraw });
+        k.run('curvatureFill', this.K, { N, h, tK: this.Kraw, tF: this.F[0] });
       });
       const coefficients = time(() => this.densityCoefficients(this.F[0], dt));
       const momentum = time(() => this.momentum({ U: this.U[0], V: this.V[0], Ubase: this.U[0], Vbase: this.V[0], F: this.F[0], wOld: 0, wNew: 1, dt, t: this.time, Uout: this.U[1], Vout: this.V[1] }));

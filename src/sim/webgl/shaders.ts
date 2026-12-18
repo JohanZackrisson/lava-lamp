@@ -1,7 +1,7 @@
 // GLSL fragment shaders of the WebGL2 solver. Each one computes one output texture
 // (one value per pixel = per grid cell or face). See solver.ts for the order they run in.
 
-import { DIRECT_SOLVE_CELLS, SMALL_BODY } from '../physics';
+import { DIRECT_SOLVE_CELLS, SMALL_BODY, SMALL_FIT, SMALL_FIT_SIGMA } from '../physics';
 
 type Axis = 'x' | 'y';
 
@@ -250,8 +250,9 @@ void main(){
   // Curvature from height functions: sum F over a 7-cell column (or row) for three neighbouring
   // columns and differentiate. Where the column does not span the interface cleanly, fall back to
   // the divergence of normals at the cell corners (flagged by K.z = 0 and replaced in curvatureFill).
-  curvature: HEADER + `
+  curvature: HEADER + PLIC + `
 #define SMALL ${SMALL_BODY}
+#define FIT ${SMALL_FIT}
 uniform sampler2D tF;
 uniform sampler2D tFt;   // the total wax fraction (all colours; tF itself without blobs)
 uniform float wetting, bottomWet;
@@ -270,6 +271,57 @@ float Ftot(ivec2 c){
   bool inside = all(greaterThanEqual(c, ivec2(0))) && all(lessThan(c, N));
   return inside ? f : ghost(c, f);
 }
+// The middle of cell q's PLIC segment (cell units, relative to the centre of cell c) and its length.
+// Cells outside the grid have none, and the normals read the field clamped at the walls (not the
+// wetting ghosts): far simpler code, which the WebGPU engine needs (with Fc there, SwiftShader took
+// minutes to compile the kernel), and the fit is for bodies away from the walls anyway.
+bool segment(ivec2 q, ivec2 c, out vec2 p, out float len){
+  float f = cellAt(tF,q);
+  if (f <= 1e-3 || f >= 1.0-1e-3 || any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, N))) return false;
+  float gx = (cellAt(tF,q+ivec2(1,1))+2.0*cellAt(tF,q+ivec2(1,0))+cellAt(tF,q+ivec2(1,-1))) - (cellAt(tF,q+ivec2(-1,1))+2.0*cellAt(tF,q+ivec2(-1,0))+cellAt(tF,q+ivec2(-1,-1)));
+  float gy = (cellAt(tF,q+ivec2(1,1))+2.0*cellAt(tF,q+ivec2(0,1))+cellAt(tF,q+ivec2(-1,1))) - (cellAt(tF,q+ivec2(1,-1))+2.0*cellAt(tF,q+ivec2(0,-1))+cellAt(tF,q+ivec2(-1,-1)));
+  vec2 m = -vec2(gx,gy); float s = abs(m.x)+abs(m.y);
+  if (s < 1e-9) return false;
+  m /= s;
+  float m1 = abs(m.x), m2 = abs(m.y), a = lineConstant(m1,m2,f);
+  vec2 r;
+  if (m1 < 1e-6) { r = vec2(0.5, a/m2); len = 1.0; }
+  else if (m2 < 1e-6) { r = vec2(a/m1, 0.5); len = 1.0; }
+  else {
+    float x0 = max(0.0,(a-m2)/m1), x1 = min(1.0,a/m1), xm = 0.5*(x0+x1);
+    r = vec2(xm, (a-m1*xm)/m2); len = (x1-x0)*sqrt(1.0+m1*m1/(m2*m2));
+  }
+  p = vec2(m.x < 0.0 ? 1.0-r.x : r.x, m.y < 0.0 ? 1.0-r.y : r.y) + vec2(q-c) - 0.5;
+  return true;
+}
+// Curvature at cell c of a small body: a circle fitted (least squares, Kasa) to the middles of the
+// PLIC segments within FIT cells, weighted by their length and a Gaussian of their distance, so it
+// follows the body's own shape (a flattened drop gets more curvature at its ends and is pulled
+// back to round). m: the interface normal at c (wax to liquid). Returns 0 if no circle fits.
+float fittedCurvature(ivec2 c, vec2 m){
+  float S1=0.0, Sx=0.0, Sy=0.0, Sxx=0.0, Sxy=0.0, Syy=0.0, Sz=0.0, Sxz=0.0, Syz=0.0;
+  int n = 0;
+  for (int dy=-FIT; dy<=FIT; dy++) for (int dx=-FIT; dx<=FIT; dx++){
+    vec2 p; float len;
+    if (!segment(c+ivec2(dx,dy), c, p, len)) continue;
+    float z = dot(p,p), t = max(0.0, 1.0 - z/float(FIT*FIT));     // t: tapers the weight to 0 at FIT cells
+    float w = len*exp(-z/(2.0*${SMALL_FIT_SIGMA}*${SMALL_FIT_SIGMA}))*t*t;
+    if (w <= 0.0) continue;
+    S1 += w; Sx += w*p.x; Sy += w*p.y; Sxx += w*p.x*p.x; Sxy += w*p.x*p.y; Syy += w*p.y*p.y;
+    Sz += w*z; Sxz += w*p.x*z; Syz += w*p.y*z; n++;
+  }
+  if (n < 3) return 0.0;
+  // centre the moments (better conditioned), then solve the 2×2 system for the circle's centre
+  vec2 mean = vec2(Sx,Sy)/S1;
+  float cxx = Sxx/S1 - mean.x*mean.x, cxy = Sxy/S1 - mean.x*mean.y, cyy = Syy/S1 - mean.y*mean.y;
+  float zm = Sz/S1, cxz = Sxz/S1 - mean.x*zm, cyz = Syz/S1 - mean.y*zm;
+  float det = cxx*cyy - cxy*cxy;
+  if (det < 1e-6*(cxx+cyy)*(cxx+cyy)) return 0.0;               // points (nearly) on a line
+  vec2 ctr = 0.5*vec2(cyy*cxz - cxy*cyz, cxx*cyz - cxy*cxz)/det;
+  float R2 = dot(ctr,ctr) - 2.0*dot(ctr,mean) + zm;              // mean of |p - ctr|²
+  if (!(R2 > 0.0)) return 0.0;
+  return (dot(ctr, m) < 0.0 ? 1.0 : -1.0)/(h*sqrt(R2));         // centre on the wax side: wax convex
+}
 void main(){
   ivec2 c = ivec2(gl_FragCoord.xy);
   float fmin = 1.0, fmax = 0.0;
@@ -277,9 +329,10 @@ void main(){
   if (fmax - fmin < 1e-4) { o = vec4(0); return; }            // no interface nearby
   // A body too small for height functions (a drop of wax with only liquid around it, or a pocket
   // of liquid inside wax of this field, that fits within SMALL cells of this one: the window's
-  // rim is all liquid, counting every colour, or all this field's wax): the curvature of the
-  // circle of the same area, 1/R with R = sqrt(A/π). Where another colour's wax is in the window
-  // (a blob touching another, or a hole in a blob that another fills) the height functions stay.
+  // rim is all liquid, counting every colour, or all this field's wax): the curvature of a circle
+  // fitted to its interface near this cell (fittedCurvature), or if none fits, of the circle of the
+  // same area, 1/R with R = sqrt(A/π). Where another colour's wax is in the window (a blob touching
+  // another, or a hole in a blob that another fills) the height functions stay.
   float rmin = 1.0, rmax = 0.0;
   for (int d=-SMALL; d<=SMALL; d++){
     float a = Ftot(c+ivec2(d,-SMALL)), b = Ftot(c+ivec2(d,SMALL)), e = Ftot(c+ivec2(-SMALL,d)), w = Ftot(c+ivec2(SMALL,d));
@@ -297,7 +350,16 @@ void main(){
       }
     }
     // at most 1/h, as below: a faint remnant (A ≪ 1) must not get a huge curvature
-    if (A > 0.5 && other < 0.02) { o = vec4(clamp((rmax < 0.02 ? 1.0 : -1.0)/(h*sqrt(A/3.14159265)), -1.0/h, 1.0/h), 1.0, 1.0, 0); return; }
+    if (A > 0.5 && other < 0.02) {
+      float k = (rmax < 0.02 ? 1.0 : -1.0)/(h*sqrt(A/3.14159265));
+      if (FIT > 0) {
+        float gx = (Fc(c+ivec2(1,1))+2.0*Fc(c+ivec2(1,0))+Fc(c+ivec2(1,-1))) - (Fc(c+ivec2(-1,1))+2.0*Fc(c+ivec2(-1,0))+Fc(c+ivec2(-1,-1)));
+        float gy = (Fc(c+ivec2(1,1))+2.0*Fc(c+ivec2(0,1))+Fc(c+ivec2(-1,1))) - (Fc(c+ivec2(1,-1))+2.0*Fc(c+ivec2(0,-1))+Fc(c+ivec2(-1,-1)));
+        float kf = fittedCurvature(c, -vec2(gx,gy));
+        if (kf != 0.0) k = kf;
+      }
+      o = vec4(clamp(k, -1.0/h, 1.0/h), 1.0, 1.0, 1.0); return;    // w = 1: a small body (curvatureFill)
+    }
   }
   float gx = (Fc(c+ivec2(1,1))+2.0*Fc(c+ivec2(1,0))+Fc(c+ivec2(1,-1))) - (Fc(c+ivec2(-1,1))+2.0*Fc(c+ivec2(-1,0))+Fc(c+ivec2(-1,-1)));
   float gy = (Fc(c+ivec2(1,1))+2.0*Fc(c+ivec2(0,1))+Fc(c+ivec2(-1,1))) - (Fc(c+ivec2(1,-1))+2.0*Fc(c+ivec2(0,-1))+Fc(c+ivec2(-1,-1)));
@@ -333,11 +395,37 @@ void main(){
 }`,
 
   // Replace fallback curvatures by a distance-weighted mean of height-function values within 2 cells.
+  // On a small body (K.w = 1), take out the part of the fitted curvature that pushes the body as a
+  // whole: the fit's small errors differ from side to side, and the net force they leave (the sum
+  // of κ·∇F over the body, which is exactly zero for a constant κ) drove a pocket 2 cells across
+  // off at a growing speed. κ − b·n, with b chosen so the sum is zero over the body (all of it lies
+  // within SMALL cells, as curvature checked), keeps the pull that rounds it and no push.
   curvatureFill: HEADER + `
-uniform sampler2D tK;
+#define SMALL ${SMALL_BODY}
+uniform sampler2D tK, tF;
+vec2 gradF(ivec2 q){ return 0.5*vec2(cellAt(tF,q+ivec2(1,0)) - cellAt(tF,q-ivec2(1,0)), cellAt(tF,q+ivec2(0,1)) - cellAt(tF,q-ivec2(0,1))); }
 void main(){
   ivec2 c = ivec2(gl_FragCoord.xy);
   vec4 k = texelFetch(tK,c,0);
+  if (k.w > 0.0) {
+    vec2 r = vec2(0.0); float mxx = 0.0, mxy = 0.0, myy = 0.0;
+    for (int dy=-SMALL; dy<=SMALL; dy++) for (int dx=-SMALL; dx<=SMALL; dx++){
+      ivec2 q = c+ivec2(dx,dy);
+      if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, N))) continue;
+      vec4 kk = texelFetch(tK,q,0);
+      if (kk.w <= 0.0) continue;
+      vec2 g = gradF(q); float gl = length(g);
+      if (gl < 1e-6) continue;
+      r += kk.x*g; mxx += g.x*g.x/gl; mxy += g.x*g.y/gl; myy += g.y*g.y/gl;
+    }
+    float det = mxx*myy - mxy*mxy;
+    vec2 g = gradF(c); float gl = length(g);
+    if (det > 1e-12 && gl > 1e-6) {
+      vec2 b = vec2(myy*r.x - mxy*r.y, mxx*r.y - mxy*r.x)/det;
+      k.x -= dot(b, g/gl);
+    }
+    o = k; return;
+  }
   if (k.y == 0.0 || k.z > 0.0) { o = k; return; }
   float s = 0.0, w = 0.0;
   for (int dy=-2; dy<=2; dy++) for (int dx=-2; dx<=2; dx++){
