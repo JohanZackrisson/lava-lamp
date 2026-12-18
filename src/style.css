@@ -56,8 +56,8 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid 
 .row{display:flex;flex-wrap:wrap;gap:8px}
 .row>*{flex:1 1 auto}
 #play{background:var(--oil);color:#1a1200;border-color:var(--oil);font-weight:600}
-.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
-.seg button{flex:1;border:0;border-radius:0;background:transparent}
+.seg{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:0;border-radius:0;background:var(--panel);white-space:nowrap}
 .seg button[aria-pressed=true]{background:#3d2530;color:var(--oil)}
 .note{font-size:13px;color:var(--mute);margin:0}
 .profile{white-space:pre-wrap;font:12px/1.45 ui-monospace,Menlo,monospace;color:#c3d1dd;margin:0}
