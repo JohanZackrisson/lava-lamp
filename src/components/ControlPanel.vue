@@ -142,6 +142,35 @@ function copyProfile() {
       </div>
     </details>
     <details class="sect">
+      <summary>Wax surface tension</summary>
+      <div class="sect-body">
+        <RangeControl v-model="settings.sigma" :label="`Wax surface tension (at ${DEFAULTS.Tmu} °C)`" log :min="0.0005" :max="0.05" :step="0.01" :format="mN" />
+        <RangeControl v-model="settings.sigmaSlope" label="Change with temperature" :min="0" :max="0.03" :step="0.0005" :format="v => '−' + (v * 100).toFixed(2) + ' %/°C'" />
+        <p class="note">
+          <TensionNow />
+          The default is 10 mN/m; oil and water is about 30–50, and soaps (surfactants) lower it.
+          Higher tension keeps blobs rounder and helps them bounce off each other; lower tension
+          lets them stretch and break up. It never falls below a tenth of the set value.
+        </p>
+        <RangeControl v-model="settings.filmDrainage" label="Film drainage time" :min="0" :max="5" :step="0.1" :format="v => v ? v.toFixed(1) + ' s' : 'off (merge at once)'" />
+        <RangeControl v-model="settings.surfactant" label="Surfactant" :min="0" :max="1" :step="0.01" :format="v => { const x = (1 + 9 * v) ** 2; return v.toFixed(2) + ` (×${x < 10 ? x.toFixed(1) : x.toFixed(0)} slower film drainage)`; }" />
+        <p class="note">
+          Blobs that touch join only once the liquid film between them has drained: about the
+          drainage time, longer when the film is cool and thick or the wax skin has set. Surfactant
+          stiffens the surfaces so the film drains slower: 0 = clean (blobs merge quickly), 1 =
+          strongly stabilised (they mostly bounce). At 0 s the wax is one field and joins on contact.
+        </p>
+        <RangeControl v-model="settings.minBubble" label="Smallest bubble kept" :min="0" :max="36" :step="1" :format="v => v ? v + ' cells' : 'off (keep all)'" />
+        <p class="note">
+          Pockets of liquid trapped inside the wax, and specks of wax in the liquid, smaller than this
+          (in cells of volume; 9 is a 3 × 3 square) are too small for the grid: their surface tension
+          comes out wrong, so they jitter and stir the flow. They are filled in or taken out every
+          0.1 s, and the wax moved goes to or comes from the surface of the body around or nearest them.
+        </p>
+      </div>
+    </details>
+
+    <details class="sect">
       <summary>Water</summary>
       <div class="sect-body">
         <p class="note">The liquid around the wax: water with about 30% glycol, which raises its density to match the wax and keeps it from freezing.</p>
@@ -170,35 +199,6 @@ function copyProfile() {
           The wax's density at 20 °C, <b>{{ settings.rho1.toFixed(1) }} kg/m³</b>
           ({{ Math.abs(densityGap).toFixed(1) }} {{ densityGap >= 0 ? 'heavier' : 'lighter' }} than the liquid),
           follows from these.
-        </p>
-      </div>
-    </details>
-
-    <details class="sect">
-      <summary>Wax surface tension</summary>
-      <div class="sect-body">
-        <RangeControl v-model="settings.sigma" :label="`Wax surface tension (at ${DEFAULTS.Tmu} °C)`" log :min="0.0005" :max="0.05" :step="0.01" :format="mN" />
-        <RangeControl v-model="settings.sigmaSlope" label="Change with temperature" :min="0" :max="0.03" :step="0.0005" :format="v => '−' + (v * 100).toFixed(2) + ' %/°C'" />
-        <p class="note">
-          <TensionNow />
-          The default is 10 mN/m; oil and water is about 30–50, and soaps (surfactants) lower it.
-          Higher tension keeps blobs rounder and helps them bounce off each other; lower tension
-          lets them stretch and break up. It never falls below a tenth of the set value.
-        </p>
-        <RangeControl v-model="settings.filmDrainage" label="Film drainage time" :min="0" :max="5" :step="0.1" :format="v => v ? v.toFixed(1) + ' s' : 'off (merge at once)'" />
-        <RangeControl v-model="settings.surfactant" label="Surfactant" :min="0" :max="1" :step="0.01" :format="v => { const x = (1 + 9 * v) ** 2; return v.toFixed(2) + ` (×${x < 10 ? x.toFixed(1) : x.toFixed(0)} slower film drainage)`; }" />
-        <p class="note">
-          Blobs that touch join only once the liquid film between them has drained: about the
-          drainage time, longer when the film is cool and thick or the wax skin has set. Surfactant
-          stiffens the surfaces so the film drains slower: 0 = clean (blobs merge quickly), 1 =
-          strongly stabilised (they mostly bounce). At 0 s the wax is one field and joins on contact.
-        </p>
-        <RangeControl v-model="settings.minBubble" label="Smallest bubble kept" :min="0" :max="36" :step="1" :format="v => v ? v + ' cells' : 'off (keep all)'" />
-        <p class="note">
-          Pockets of liquid trapped inside the wax, and specks of wax in the liquid, smaller than this
-          (in cells of volume; 9 is a 3 × 3 square) are too small for the grid: their surface tension
-          comes out wrong, so they jitter and stir the flow. They are filled in or taken out every
-          0.1 s, and the wax moved goes to or comes from the surface of the body around or nearest them.
         </p>
       </div>
     </details>
