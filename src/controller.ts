@@ -10,10 +10,10 @@ export type PresetName = 'warm' | 'layers' | 'fast' | 'cold' | 'collide' | 'load
 
 /**
  * Starting states:
- *   warm: a lamp that has been on for hours: the liquid at the temperature where the bulb's
- *         heat balances the losses to the room (warmEquilibrium), and the wax 5 °C above the
- *         crossover (or above that temperature, if it is higher), lighter than the liquid, so it
- *         lifts off at once.
+ *   warm: a lamp that has been on for hours: both liquids at the temperature where the bulb's
+ *         heat balances the losses to the room (warmEquilibrium). If that is below the crossover,
+ *         the wax starts at the crossover and the liquid 2 °C under it, so the wax is a little
+ *         lighter and lifts off at once.
  *   layers: as warm, with a second wax layer under the cap, so the bulb's heating and the cap's
  *         cooling act on wax from the start: the bottom wax rises, and the top layer sinks once
  *         the cap has cooled it below the crossover. A small ripple on the pool breaks the symmetry.
@@ -163,9 +163,11 @@ function startTemperatures(): Partial<SimParams> {
   if (settings.preset === 'collide') return { Tinit: settings.crossover, TinitSlope: 0, TinitWax: undefined, collideDT: 5 };
   const p = { ...DEFAULTS, ...liveParams(), ...presetParams(), L: settings.L, H: settings.H, nx: settings.nx };
   const Teq = warmEquilibrium(p, gridLayout(p).Hs);
-  // the warmed-up lamp: the wax 5 °C above the crossover (or the settled temperature, if higher),
-  // so it is lighter than the liquid and goes up first thing; the second layer starts with the liquid
-  if (settings.preset === 'warm') return { Tinit: Teq, TinitSlope: 0, TinitWax: Math.max(Teq, settings.crossover) + 5 };
+  // the warmed-up lamp settling below the crossover: the wax at the crossover and the liquid 2 °C
+  // under it (or at the settled temperature, if warmer), so the wax is a little lighter and goes up
+  // first thing. Settling above the crossover, both start there and the wax is lighter anyway.
+  const Tc = settings.crossover;
+  if (settings.preset === 'warm' && Teq < Tc) return { Tinit: Math.max(Teq, Tc - 2), TinitSlope: 0, TinitWax: Tc };
   return { Tinit: Teq, TinitSlope: 0, TinitWax: undefined };   // wax and liquid at one temperature
 }
 
