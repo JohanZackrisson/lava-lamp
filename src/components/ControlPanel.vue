@@ -205,8 +205,9 @@ function copyProfile() {
 
 
     <details class="sect">
-      <summary>Container (resets)</summary>
+      <summary>Container size</summary>
       <div class="sect-body">
+        <p class="note">Changing the width, height or resolution starts the lamp over.</p>
         <RangeControl v-model="settings.L" label="Width" :min="0.05" :max="0.2" :step="0.005" :format="v => (v * 100).toFixed(1) + ' cm'" lazy />
         <RangeControl v-model="settings.H" label="Height" :min="0.1" :max="0.5" :step="0.01" :format="v => (v * 100).toFixed(0) + ' cm'" lazy />
         <label>Resolution
