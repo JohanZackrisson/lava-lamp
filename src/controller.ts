@@ -6,7 +6,7 @@ import { nextTick, reactive, watch } from 'vue';
 import { DEFAULTS, WebGLSim, WebGPUSim, captureState, crossoverTemperature, waxDensityForCrossover, gridLayout, heatInput, parseSettings, parseState, serializeSettings, serializeState, timeStepLimits, warmEquilibrium, type LampSettings, type Solver, type SimParams, type ViewMode } from './sim';
 import type { BlobCounts } from './sim/blobs';
 
-export type PresetName = 'warm' | 'layers' | 'fast' | 'cold' | 'collide' | 'loaded';
+export type PresetName = 'warm' | 'layers' | 'fast' | 'collide' | 'loaded';
 
 /**
  * Starting states:
@@ -14,19 +14,17 @@ export type PresetName = 'warm' | 'layers' | 'fast' | 'cold' | 'collide' | 'load
  *         heat balances the losses to the room (warmEquilibrium). If that is below the crossover,
  *         the wax starts at the crossover and the liquid 2 °C under it, so the wax is a little
  *         lighter and lifts off at once.
- *   layers: as warm, with a second wax layer under the cap, so the bulb's heating and the cap's
- *         cooling act on wax from the start: the bottom wax rises, and the top layer sinks once
- *         the cap has cooled it below the crossover. A small ripple on the pool breaks the symmetry.
+ *   layers: a second wax layer under the cap, and one temperature profile for wax and liquid from
+ *         3 °C over the crossover at the bottom to 2 °C under it at the top, so from the start
+ *         the bottom wax rises and the top layer sinks. A small ripple on the pool breaks the symmetry.
  *   fast: a time-lapse lamp: heat moves 30× faster (thermalSpeedup) while conduction stays real,
  *         so blobs keep cool skins and warm cores; a thinner pool, a 70 W bulb and the whole top
  *         third cooled, starting from one temperature profile shared by both liquids, 60 °C at the
  *         bottom falling 50 K/m upward. The wax melts lower (35–42 °C instead of 40–48) so wax
  *         cooled at the top stays soft enough to sink. On a 128-wide grid wax goes up and
  *         comes back down about once a minute.
- *   cold: a lamp just switched on: everything at room temperature, the wax solid. Warming up
- *         takes an hour or more of simulated time; save a snapshot once it is warm.
  *   collide: two blobs on the centre line, in liquid at the crossover temperature with the bulb
- *         and cooling off: the lower one 5 °C warmer rises, the upper one 5 °C cooler sinks, and
+ *         and cooling off: the lower one 2 °C warmer rises, the upper one 2 °C cooler sinks, and
  *         they meet in the middle. Shows the film drainage time and surfactant at work. The wax
          melts at 35–42 °C, so the cool blob is liquid, not set, and sinks.
  *   loaded: the settings file loaded last.
@@ -40,10 +38,9 @@ export const PRESETS: Record<PresetName, { label: string; settings?: Partial<Pre
     settings: { thermalSpeedup: 30, realConduction: true, initLevel: 0.06, hCap: 20, hFan: 30, lampPower: 70, heatZone: 0.5, coolZone: 1 / 3, coolWhole: true },
     params: { Tsolid: 35, Tliquid: 42 },
   },
-  cold: { label: 'Cold lamp, just switched on' },
   collide: {
     label: 'Two blobs collide', settings: { lampPower: 0, hWall: 0, hCap: 0, hFan: 0 },
-    params: { Tsolid: 35, Tliquid: 42 },   // both blobs fully molten: the cool one (45 °C) sinks freely
+    params: { Tsolid: 35, Tliquid: 42 },   // both blobs fully molten: the cool one (48.4 °C) sinks freely
   },
   loaded: { label: 'Loaded settings file' },
 };
@@ -150,7 +147,7 @@ function allParams(): Partial<SimParams> {
   return {
     ...DEFAULTS, ...liveParams(), ...(coarse > 0 ? { coarseCells: coarse } : {}), L: settings.L, H: settings.H, nx: settings.nx,
     ...presetParams(), ...startTemperatures(),
-    ...(settings.preset === 'collide' ? { dropR: 0.012 } : {}),
+    ...(settings.preset === 'collide' ? { dropR: 0.024 } : {}),
     init: settings.preset === 'layers' ? 'layers' : settings.preset === 'collide' ? 'collide' : 'flat', initLevel: settings.initLevel, initTilt: 0,
     initWaveAmp: settings.preset === 'layers' && !settings.initWaveAmp ? -0.001 : settings.initWaveAmp, initWaveMode: 2,   // -cos(2πx/L): one crest, in the middle
   };
@@ -158,15 +155,20 @@ function allParams(): Partial<SimParams> {
 
 /** Starting temperatures of the liquid and the wax for the chosen preset (°C). */
 function startTemperatures(): Partial<SimParams> {
-  if (settings.preset === 'cold') return { Tinit: settings.Troom, TinitSlope: 0, TinitWax: undefined };
   if (settings.preset === 'fast') return { Tinit: 60, TinitSlope: -50, TinitWax: undefined };   // one profile for wax and liquid
-  if (settings.preset === 'collide') return { Tinit: settings.crossover, TinitSlope: 0, TinitWax: undefined, collideDT: 5 };
+  if (settings.preset === 'collide') return { Tinit: settings.crossover, TinitSlope: 0, TinitWax: undefined, collideDT: 2 };
   const p = { ...DEFAULTS, ...liveParams(), ...presetParams(), L: settings.L, H: settings.H, nx: settings.nx };
   const Teq = warmEquilibrium(p, gridLayout(p).Hs);
   // the warmed-up lamp settling below the crossover: the wax at the crossover and the liquid 2 °C
   // under it (or at the settled temperature, if warmer), so the wax is a little lighter and goes up
   // first thing. Settling above the crossover, both start there and the wax is lighter anyway.
   const Tc = settings.crossover;
+  // wax at top and bottom: one profile for wax and liquid, 3 °C over the crossover at the bottom
+  // (the pool lifts off) to 2 °C under it at the top (the layer under the cap sinks), all molten
+  if (settings.preset === 'layers') {
+    const Hs = gridLayout(p).Hs, Tb = Tc + 3, Tt = Tc - 2;
+    return { Tinit: Tb, TinitSlope: (Tt - Tb) / Hs, TinitWax: undefined };
+  }
   if (settings.preset === 'warm' && Teq < Tc) return { Tinit: Math.max(Teq, Tc - 2), TinitSlope: 0, TinitWax: Tc };
   return { Tinit: Teq, TinitSlope: 0, TinitWax: undefined };   // wax and liquid at one temperature
 }
