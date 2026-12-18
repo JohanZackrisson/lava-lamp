@@ -24,7 +24,7 @@ export type PresetName = 'warm' | 'layers' | 'fast' | 'collide' | 'loaded';
  *         cooled at the top stays soft enough to sink. On a 128-wide grid wax goes up and
  *         comes back down about once a minute.
  *   collide: two blobs on the centre line, in liquid at the crossover temperature with the bulb
- *         and cooling off: the lower one 5 °C warmer rises, the upper one 5 °C cooler sinks, and
+ *         and cooling off: the lower one 2 °C warmer rises, the upper one 2 °C cooler sinks, and
  *         they meet in the middle. Shows the film drainage time and surfactant at work. The wax
          melts at 35–42 °C, so the cool blob is liquid, not set, and sinks.
  *   loaded: the settings file loaded last.
@@ -40,7 +40,7 @@ export const PRESETS: Record<PresetName, { label: string; settings?: Partial<Pre
   },
   collide: {
     label: 'Two blobs collide', settings: { lampPower: 0, hWall: 0, hCap: 0, hFan: 0 },
-    params: { Tsolid: 35, Tliquid: 42 },   // both blobs fully molten: the cool one (45 °C) sinks freely
+    params: { Tsolid: 35, Tliquid: 42 },   // both blobs fully molten: the cool one (48.4 °C) sinks freely
   },
   loaded: { label: 'Loaded settings file' },
 };
@@ -156,7 +156,7 @@ function allParams(): Partial<SimParams> {
 /** Starting temperatures of the liquid and the wax for the chosen preset (°C). */
 function startTemperatures(): Partial<SimParams> {
   if (settings.preset === 'fast') return { Tinit: 60, TinitSlope: -50, TinitWax: undefined };   // one profile for wax and liquid
-  if (settings.preset === 'collide') return { Tinit: settings.crossover, TinitSlope: 0, TinitWax: undefined, collideDT: 5 };
+  if (settings.preset === 'collide') return { Tinit: settings.crossover, TinitSlope: 0, TinitWax: undefined, collideDT: 2 };
   const p = { ...DEFAULTS, ...liveParams(), ...presetParams(), L: settings.L, H: settings.H, nx: settings.nx };
   const Teq = warmEquilibrium(p, gridLayout(p).Hs);
   // the warmed-up lamp settling below the crossover: the wax at the crossover and the liquid 2 °C
