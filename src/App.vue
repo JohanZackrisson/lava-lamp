@@ -12,8 +12,7 @@ import HeatBalance from './components/HeatBalance.vue';
     <p>
       A lava lamp in two dimensions: wax in water with glycol, heated by a bulb at the bottom and
       cooled at the top. Warm wax expands, gets lighter than the water and rises; it cools at the
-      top, gets heavier and sinks. Pick a start and a view in the panel, and open its sections to
-      change the physics.
+      top, gets heavier and sinks.
     </p>
   </header>
   <main>
