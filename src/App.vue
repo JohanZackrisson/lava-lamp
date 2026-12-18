@@ -3,6 +3,7 @@ import SimulationStage from './components/SimulationStage.vue';
 import ControlPanel from './components/ControlPanel.vue';
 import InfoCards from './components/InfoCards.vue';
 import BuoyancyPlot from './components/BuoyancyPlot.vue';
+import HeatBalance from './components/HeatBalance.vue';
 </script>
 
 <template>
@@ -15,7 +16,7 @@ import BuoyancyPlot from './components/BuoyancyPlot.vue';
     </p>
   </header>
   <main>
-    <div><SimulationStage /><BuoyancyPlot /></div>
+    <div><SimulationStage /><BuoyancyPlot /><HeatBalance /></div>
     <ControlPanel />
   </main>
   <InfoCards />
