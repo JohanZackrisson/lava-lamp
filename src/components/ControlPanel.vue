@@ -141,8 +141,9 @@ function copyProfile() {
       </div>
     </details>
     <details class="sect">
-      <summary>Liquid (water with glycol)</summary>
+      <summary>Water</summary>
       <div class="sect-body">
+        <p class="note">The liquid around the wax: water with about 30% glycol, which raises its density to match the wax and keeps it from freezing.</p>
         <RangeControl v-model="settings.rho2" label="Density at 20 °C" :min="1000" :max="1050" :step="0.5" :format="v => v.toFixed(1) + ' kg/m³'" />
         <RangeControl v-model="liquidViscosity" label="Viscosity" :min="0.5" :max="10" :step="0.1" :format="v => v.toFixed(1) + ' mPa·s'" />
         <RangeControl v-model="settings.wetting" label="Liquid wets the glass" :min="0" :max="1" :step="0.05" :format="v => (v * 100).toFixed(0) + '%'" />
