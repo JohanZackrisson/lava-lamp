@@ -180,6 +180,7 @@ results on every machine. Set `HARDWARE_GPU=1` to run them on the graphics card 
 | `tests/gpu/state.test.ts` | a run saved to a snapshot and loaded into a fresh solver carries on exactly as the original |
 | `tests/unit/inclusions.test.ts` | pockets of liquid in the wax and specks of wax below the size are removed with the volume kept (also when the body taking it is small) and no hot spot left; larger ones, the wall film and the film between two blobs are left alone |
 | `tests/gpu/inclusions.test.ts` | a two-cell pocket of liquid inside a resting pool is filled at the next round, with the volume kept and the pool still at rest (blobs on and off); a pocket just above the size is kept and, with the small-body curvature, stays still |
+| `tests/gpu/small-drops.test.ts` | with the lamp's liquids, a 2 mm drop (2.6 cells of radius) stays round as it rises, at the speed a finer grid gives, and drops of 1.3 and 2.6 cells of radius stay still without gravity |
 | `tests/gpu/lamp.test.ts` | with the lamp's liquids: cold wax rests at the bottom; wax lighter than the liquid rises out of the pool, and does not touch the side walls when the liquid wets the glass |
 
 The solver tests keep liquid-sim's water and oil (`tests/shared/reference.ts`), so the reused

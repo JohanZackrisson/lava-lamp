@@ -1,7 +1,7 @@
 // WGSL compute kernels of the WebGPU solver, plus the drawing shader. Each kernel lists its
 // bindings as [name, kind]; the solver creates bind groups from the same lists by name.
 
-import { SMALL_SOLVE_CELLS, SMALL_BODY } from '../physics';
+import { SMALL_SOLVE_CELLS, SMALL_BODY, SMALL_FIT, SMALL_FIT_SIGMA } from '../physics';
 
 type Axis = 'x' | 'y';
 export type BindingKind = 'grid' | 'params' | 'level' | 'reduce' | 'variant' | 'read' | 'write' | 'read4' | 'write4';
@@ -293,7 +293,7 @@ KERNELS.heatStats = {
 // ---------- curvature ----------
 KERNELS.curvature = {
   bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Ft', 'read'], ['Kout', 'write4']],
-  src: CELL_AT + `
+  src: CELL_AT + PLIC + `
 // cells beyond the walls hold liquid in proportion to the wetting, below the bottom wax (see the WebGL kernel)
 fn ghost(c: vec2i, f: f32) -> f32 { return select(f * (1.0 - params.wall.x), f + (1.0 - f) * params.wax3.z, c.y < 0); }
 fn Fc(c: vec2i) -> f32 {
@@ -308,13 +308,62 @@ fn Ftot(c: vec2i) -> f32 {
   let inside = all(c >= vec2i(0)) && c.x < grid.nx && c.y < grid.ny;
   return select(ghost(c, f), f, inside);
 }
+fn youngs(q: vec2i) -> vec2f {
+  let gx = (Fc(q+vec2i(1,1)) + 2.0*Fc(q+vec2i(1,0)) + Fc(q+vec2i(1,-1))) - (Fc(q+vec2i(-1,1)) + 2.0*Fc(q+vec2i(-1,0)) + Fc(q+vec2i(-1,-1)));
+  let gy = (Fc(q+vec2i(1,1)) + 2.0*Fc(q+vec2i(0,1)) + Fc(q+vec2i(-1,1))) - (Fc(q+vec2i(1,-1)) + 2.0*Fc(q+vec2i(0,-1)) + Fc(q+vec2i(-1,-1)));
+  return -vec2f(gx, gy);
+}
+// the middle of cell q's PLIC segment relative to the centre of cell c (xy, cell units) and its length (z); z = 0: none
+fn segment(q: vec2i, c: vec2i) -> vec3f {
+  let f = Fc(q);
+  if (f <= 1e-3 || f >= 1.0 - 1e-3) { return vec3f(0.0); }
+  var m = youngs(q); let s = abs(m.x) + abs(m.y);
+  if (s < 1e-9) { return vec3f(0.0); }
+  m = m / s;
+  let m1 = abs(m.x); let m2 = abs(m.y); let a = lineConstant(m1, m2, f);
+  var r: vec2f; var len: f32;
+  if (m1 < 1e-6) { r = vec2f(0.5, a / m2); len = 1.0; }
+  else if (m2 < 1e-6) { r = vec2f(a / m1, 0.5); len = 1.0; }
+  else {
+    let x0 = max(0.0, (a - m2) / m1); let x1 = min(1.0, a / m1); let xm = 0.5 * (x0 + x1);
+    r = vec2f(xm, (a - m1 * xm) / m2); len = (x1 - x0) * sqrt(1.0 + m1 * m1 / (m2 * m2));
+  }
+  let p = vec2f(select(r.x, 1.0 - r.x, m.x < 0.0), select(r.y, 1.0 - r.y, m.y < 0.0)) + vec2f(q - c) - 0.5;
+  return vec3f(p, len);
+}
+// curvature at c of a small body from a circle fitted to the nearby PLIC segments (see the WebGL kernel); 0: none fits
+fn fittedCurvature(c: vec2i, m: vec2f, h: f32) -> f32 {
+  var S1 = 0.0; var Sx = 0.0; var Sy = 0.0; var Sxx = 0.0; var Sxy = 0.0; var Syy = 0.0; var Sz = 0.0; var Sxz = 0.0; var Syz = 0.0;
+  var n = 0;
+  for (var dy = -${SMALL_FIT}; dy <= ${SMALL_FIT}; dy++) { for (var dx = -${SMALL_FIT}; dx <= ${SMALL_FIT}; dx++) {
+    let sg = segment(c + vec2i(dx, dy), c);
+    if (sg.z <= 0.0) { continue; }
+    let p = sg.xy; let z = dot(p, p);
+    let t = max(0.0, 1.0 - z / f32(${SMALL_FIT} * ${SMALL_FIT}));
+    let w = sg.z * exp(-z / (2.0 * ${SMALL_FIT_SIGMA} * ${SMALL_FIT_SIGMA})) * t * t;
+    if (w <= 0.0) { continue; }
+    S1 += w; Sx += w * p.x; Sy += w * p.y; Sxx += w * p.x * p.x; Sxy += w * p.x * p.y; Syy += w * p.y * p.y;
+    Sz += w * z; Sxz += w * p.x * z; Syz += w * p.y * z; n++;
+  } }
+  if (n < 3) { return 0.0; }
+  let mean = vec2f(Sx, Sy) / S1;
+  let cxx = Sxx / S1 - mean.x * mean.x; let cxy = Sxy / S1 - mean.x * mean.y; let cyy = Syy / S1 - mean.y * mean.y;
+  let zm = Sz / S1; let cxz = Sxz / S1 - mean.x * zm; let cyz = Syz / S1 - mean.y * zm;
+  let det = cxx * cyy - cxy * cxy;
+  if (det < 1e-6 * (cxx + cyy) * (cxx + cyy)) { return 0.0; }
+  let ctr = 0.5 * vec2f(cyy * cxz - cxy * cyz, cxx * cyz - cxy * cxz) / det;
+  let R2 = dot(ctr, ctr) - 2.0 * dot(ctr, mean) + zm;
+  if (!(R2 > 0.0)) { return 0.0; }
+  return select(-1.0, 1.0, dot(ctr, m) < 0.0) / (h * sqrt(R2));
+}
 ` + onGrid(`
   if (c.x >= nx || c.y >= ny) { return; }
   let o = c.x + c.y * nx;
   var fmin = 1.0; var fmax = 0.0;
   for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) { let f = Fc(c + vec2i(dx, dy)); fmin = min(fmin, f); fmax = max(fmax, f); } }
   if (fmax - fmin < 1e-4) { Kout[o] = vec4f(0.0); return; }
-  // a body too small for height functions, touching no other wax: the curvature of the circle of its area (see the WebGL kernel)
+  // a body too small for height functions, touching no other wax: the curvature of a circle fitted to its interface near
+  // this cell, or if none fits, of the circle of its area (see the WebGL kernel)
   let S = ${SMALL_BODY};
   var rmin = 1.0; var rmax = 0.0;
   for (var d = -S; d <= S; d++) {
@@ -332,7 +381,11 @@ fn Ftot(c: vec2i) -> f32 {
         other += max(Ftot(q) - f, 0.0);
       }
     } }
-    if (A > 0.5 && other < 0.02) { Kout[o] = vec4f(clamp(select(-1.0, 1.0, rmax < 0.02) / (h * sqrt(A / 3.14159265)), -1.0 / h, 1.0 / h), 1.0, 1.0, 0.0); return; }
+    if (A > 0.5 && other < 0.02) {
+      var k = select(-1.0, 1.0, rmax < 0.02) / (h * sqrt(A / 3.14159265));
+      if (${SMALL_FIT} > 0) { let kf = fittedCurvature(c, youngs(c), h); if (kf != 0.0) { k = kf; } }
+      Kout[o] = vec4f(clamp(k, -1.0 / h, 1.0 / h), 1.0, 1.0, 0.0); return;
+    }
   }
   let gx = (Fc(c+vec2i(1,1)) + 2.0*Fc(c+vec2i(1,0)) + Fc(c+vec2i(1,-1))) - (Fc(c+vec2i(-1,1)) + 2.0*Fc(c+vec2i(-1,0)) + Fc(c+vec2i(-1,-1)));
   let gy = (Fc(c+vec2i(1,1)) + 2.0*Fc(c+vec2i(0,1)) + Fc(c+vec2i(-1,1))) - (Fc(c+vec2i(1,-1)) + 2.0*Fc(c+vec2i(0,-1)) + Fc(c+vec2i(-1,-1)));
