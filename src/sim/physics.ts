@@ -171,8 +171,7 @@ export const DEFAULTS: SimParams = {
                                   // and the wax's buoyancy changes 1.96 kg/m³ per K (Walker's patent, US3570156: 0.12)
 
   // wax behaviour (docs/PLAN.md, "Properties"; estimates to be tuned in milestone 6)
-  Tsolid: 35, Tliquid: 42,     // melt range: low enough that wax cooled in the liquid (above 42 °C) stays
-                               // molten and sinks; the patents give fluid at 45–50 °C
+  Tsolid: 40, Tliquid: 48,     // melt range; the patents give fluid at 45–50 °C
   latent: 2.0e5,               // paraffin 200–220 J/g
   meltShrink: 0.1,             // set wax 10% denser than molten: the cold cake stays down until it melts
   mushC: 1e7, mushEps: 0.1,    // solid wax creeps at under a micrometre per second

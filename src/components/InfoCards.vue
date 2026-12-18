@@ -8,7 +8,7 @@
         <li>Boundary tracked with geometric volume-of-fluid (PLIC, mixed Youngs-centred normals, Weymouth–Yue conservative split), so each liquid's volume is conserved to round-off.</li>
         <li>Surface tension from height-function curvature with balanced-force CSF; variable-density pressure projection by GPU multigrid; 3rd-order upwind momentum transport, SSP-RK2 time stepping; no-slip walls.</li>
         <li>Temperature carried by the flow (limited, conservative) and conducted, with the bulb's heat absorbed through the whole base region and losses through the glass and the cap to the room.</li>
-        <li>The wax is solid below 35 °C and melts up to 42 °C, taking 200 J/g of latent heat; solid wax stays where it is, and set wax is 10% denser than molten. Both liquids thin as they warm, and the interfacial tension falls.</li>
+        <li>The wax is solid below 40 °C and melts up to 48 °C, taking 200 J/g of latent heat; solid wax stays where it is, and set wax is 10% denser than molten. Both liquids thin as they warm, and the interfacial tension falls.</li>
         <li>Each liquid's density falls as it warms, the wax's faster (0.20% against 0.02% per °C), so the wax turns lighter than the liquid above about 50 °C.</li>
       </ul>
     </div>
