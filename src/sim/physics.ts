@@ -183,8 +183,8 @@ export const DEFAULTS: SimParams = {
   k1: 0.2, k2: 0.5,            // estimates
   thermalSpeedup: 1, realConduction: false,   // real time by default; a time-lapse speeds every heat process alike
   lampPower: 40, lampEff: 0.5, lampWidth: 10,     // 40 W bulb, half of it into the liquid, evenly over the base
-  hWall: 10,                   // the side glass: 1/(1/8 W/m²K air + 3 mm glass / 1.1 W/m·K) = 7.8, a little more
-  hCap: 20, hFan: 15,          // the top: the cap, and a fan on the top cooling zone
+  hWall: 9,                    // the side glass: still-air convection 3–5 W/m²K plus radiation 5–6, through 3 mm glass
+  hCap: 8, hFan: 0,            // the top: the metal cap (5–10 W/m²K); no fan, as in a real lamp
   baseCover: 0.1, heatZone: 0.1,
   coolZone: 0.1, coolWhole: true,
 

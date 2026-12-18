@@ -117,7 +117,7 @@ with the harmonic mean of the two cells' conductivities on each face. The bounda
   depth (its width), spread evenly (`lampWidth` can focus it under the centre instead),
   normalised on the grid so exactly that much goes in;
 - side walls above the base: loss `hWall·(T - Troom)` through the air film and the glass, plus
-  `hFan` on the cooled zone (the top 10% by default);
+  `hFan` on the cooled zone (the top 10%; 0 by default, as in a real lamp);
 - top: the cap, `hCap + hFan`.
 
 Each wall loss is in series with the conduction across the half cell between the cell centre and
