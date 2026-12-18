@@ -2,7 +2,9 @@
 
 Live demo: https://johanzackrisson.github.io/lava-lamp/
 
-![A column of wax rising from the pool towards a blob at the top, as wax (left) and as temperature (right)](docs/images/screenshot.png)
+<p align="center">
+  <img src="docs/images/screenshot.png" width="50%" alt="A column of wax rising from the pool towards a blob at the top, as wax (left) and as temperature (right)">
+</p>
 
 A realistic 2D simulation of a lava lamp: wax in water with glycol inside a plain rectangular
 container 10 cm wide and 30 cm tall, heated by a bulb at the bottom and cooled by room air at the
