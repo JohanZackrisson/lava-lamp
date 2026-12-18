@@ -147,7 +147,7 @@ function allParams(): Partial<SimParams> {
   return {
     ...DEFAULTS, ...liveParams(), ...(coarse > 0 ? { coarseCells: coarse } : {}), L: settings.L, H: settings.H, nx: settings.nx,
     ...presetParams(), ...startTemperatures(),
-    ...(settings.preset === 'collide' ? { dropR: 0.012 } : {}),
+    ...(settings.preset === 'collide' ? { dropR: 0.024 } : {}),
     init: settings.preset === 'layers' ? 'layers' : settings.preset === 'collide' ? 'collide' : 'flat', initLevel: settings.initLevel, initTilt: 0,
     initWaveAmp: settings.preset === 'layers' && !settings.initWaveAmp ? -0.001 : settings.initWaveAmp, initWaveMode: 2,   // -cos(2πx/L): one crest, in the middle
   };
