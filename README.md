@@ -53,6 +53,8 @@ still. Heat came first because it matters more.
 
 Next: the bottle shape.
 
+How the solver works, step by step: [docs/ALGORITHM.md](docs/ALGORITHM.md).
+
 ## Getting started
 
 ```
