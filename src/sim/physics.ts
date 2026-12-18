@@ -182,7 +182,8 @@ export const DEFAULTS: SimParams = {
   cp1: 2500, cp2: 3800,        // paraffin 2.1–2.9 J/g·K; water with 30% glycol (estimate)
   k1: 0.2, k2: 0.5,            // estimates
   thermalSpeedup: 1, realConduction: false,   // real time by default; a time-lapse speeds every heat process alike
-  lampPower: 40, lampEff: 0.5, lampWidth: 10,     // 40 W bulb, half of it into the liquid, evenly over the base
+  lampPower: 30, lampEff: 0.5, lampWidth: 10,     // half of it into the liquid, evenly over the base; with the realistic losses the
+                                                  // lamp settles at about 48 °C, just under the crossover: hot at the bottom, cool at the top
   hWall: 9,                    // the side glass: still-air convection 3–5 W/m²K plus radiation 5–6, through 3 mm glass
   hCap: 8, hFan: 0,            // the top: the metal cap (5–10 W/m²K); no fan, as in a real lamp
   baseCover: 0.1, heatZone: 0.1,
