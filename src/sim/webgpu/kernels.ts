@@ -373,9 +373,12 @@ fn fittedCurvature(c: vec2i, m: vec2f, h: f32) -> f32 {
   let S = ${SMALL_BODY};
   var rmin = 1.0; var rmax = 0.0;
   for (var d = -S; d <= S; d++) {
-    let a = Ftot(c + vec2i(d, -S)); let b = Ftot(c + vec2i(d, S)); let e = Ftot(c + vec2i(-S, d)); let w = Ftot(c + vec2i(S, d));
-    let ka = Fc(c + vec2i(d, -S)); let kb = Fc(c + vec2i(d, S)); let ke = Fc(c + vec2i(-S, d)); let kw = Fc(c + vec2i(S, d));
-    rmin = min(rmin, min(min(ka, kb), min(ke, kw))); rmax = max(rmax, max(max(a, b), max(e, w)));
+    // rim cells beyond the walls do not count (see the WebGL kernel)
+    var r = array<vec2i, 4>(c + vec2i(d, -S), c + vec2i(d, S), c + vec2i(-S, d), c + vec2i(S, d));
+    for (var k = 0; k < 4; k++) {
+      if (any(r[k] < vec2i(0)) || r[k].x >= nx || r[k].y >= ny) { continue; }
+      rmin = min(rmin, Fc(r[k])); rmax = max(rmax, Ftot(r[k]));
+    }
   }
   if (rmax < 0.02 || rmin > 0.98) {
     var A = 0.0; var other = 0.0;

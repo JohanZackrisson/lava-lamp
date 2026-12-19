@@ -334,10 +334,15 @@ void main(){
   // same area, 1/R with R = sqrt(A/π). Where another colour's wax is in the window (a blob touching
   // another, or a hole in a blob that another fills) the height functions stay.
   float rmin = 1.0, rmax = 0.0;
+  // (rim cells beyond the walls do not count: the wetting ghosts there would class a drop near the
+  // bottom as touching wax on that side only, and a body whose sides get different methods is
+  // pushed as a whole)
   for (int d=-SMALL; d<=SMALL; d++){
-    float a = Ftot(c+ivec2(d,-SMALL)), b = Ftot(c+ivec2(d,SMALL)), e = Ftot(c+ivec2(-SMALL,d)), w = Ftot(c+ivec2(SMALL,d));
-    float ka = Fc(c+ivec2(d,-SMALL)), kb = Fc(c+ivec2(d,SMALL)), ke = Fc(c+ivec2(-SMALL,d)), kw = Fc(c+ivec2(SMALL,d));
-    rmin = min(rmin, min(min(ka,kb), min(ke,kw))); rmax = max(rmax, max(max(a,b), max(e,w)));
+    ivec2 r[4] = ivec2[4](c+ivec2(d,-SMALL), c+ivec2(d,SMALL), c+ivec2(-SMALL,d), c+ivec2(SMALL,d));
+    for (int k=0; k<4; k++){
+      if (any(lessThan(r[k], ivec2(0))) || any(greaterThanEqual(r[k], N))) continue;
+      rmin = min(rmin, Fc(r[k])); rmax = max(rmax, Ftot(r[k]));
+    }
   }
   if (rmax < 0.02 || rmin > 0.98) {
     float A = 0.0, other = 0.0;                                 // other: wax of other colours in the window
