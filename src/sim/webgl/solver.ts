@@ -4,15 +4,17 @@
 //   1. Move the interface: geometric VOF with PLIC reconstruction (mixed Youngs-centred normals)
 //      and the Weymouth–Yue conservative direction-split advection. The x/y order alternates.
 //   2. Curvature of the new interface from height functions, for surface tension (balanced-force CSF).
-//   2b. Temperature: carried by the same velocities in the same two sweeps, then conducted
-//      (explicitly) with the bulb's heat flux in at the bottom and losses through walls and cap.
+//   2b. Temperature: carried by the same velocities in the same two sweeps (in cells holding both
+//      liquids, each liquid's heat with that liquid's own volume flux), then conducted (explicitly)
+//      with the bulb's heat flux in at the bottom and losses through walls and cap.
 //   3. Momentum: SSP-RK2 (Heun). Each stage adds advection (3rd-order upwind), viscous stress,
 //      surface tension and body forces, then projects onto divergence-free velocities by solving
 //      the variable-density pressure equation with geometric multigrid. Both stages use the new
 //      interface, which keeps the capillary coupling stable.
 //
 // Fields (MAC grid, see physics.ts): F (wax fraction), U, V (face velocities), P (pressure),
-// K (curvature: x = κ, y = weight, z = 1 if from height functions).
+// K (curvature: x = κ, y = weight, z = 1 if from height functions), T (temperature: r = T, g = D,
+// the wax's minus the water's in cells holding both, b = the wax fraction the heat sweeps see).
 // The WebGPU solver (../webgpu/solver.ts) does exactly the same arithmetic.
 
 import {
@@ -99,7 +101,7 @@ export class WebGLSim implements Solver {
     const three = (w: number, hh: number) => [tex(w, hh), tex(w, hh), tex(w, hh)];
 
     this.F = three(nx, ny);
-    this.T = three(nx, ny);
+    this.T = [tex(nx, ny, 'RGBA'), tex(nx, ny, 'RGBA'), tex(nx, ny, 'RGBA')];   // (T, D, Fh): see heatPhase in shaders.ts
     this.U = three(nx + 1, ny);
     this.V = three(nx, ny + 1);
     this.flux = { x: tex(nx + 1, ny), y: tex(nx, ny + 1) };
@@ -122,7 +124,8 @@ export class WebGLSim implements Solver {
     k.upload(this.F[0], F0);
     k.upload(this.C[0][0], F0); this.coloursLive = true;
     this.V0 = F0.reduce((a, b) => a + b, 0);
-    k.upload(this.T[0], initialTemperature(p, F0, nx, ny, h));
+    const D0 = new Float32Array(nx * ny);
+    this.uploadT(initialTemperature(p, F0, nx, ny, h, D0), D0);
     this.generation++;
     this.time = 0; this.steps = 0; this.dtLast = 0;
     this.umax = 0; this.prevUmax = 0; this.volume0 = undefined;
@@ -132,12 +135,19 @@ export class WebGLSim implements Solver {
   loadState(s: SimState): void {
     this.reset(s.params);
     const f = s.fields, k = this.k;
-    k.upload(this.F[0], f.F); k.upload(this.T[0], f.T);
+    k.upload(this.F[0], f.F); this.uploadT(f.T, f.D);
     this.setColours(f.C ? Array.from({ length: BLOB_COLOURS }, (_, c) => f.C!.subarray(c * f.F.length, (c + 1) * f.F.length)) : null, f.F); k.upload(this.U[0], f.U); k.upload(this.V[0], f.V); k.upload(this.P[0], f.P);
     this.V0 = f.F.reduce((a, b) => a + b, 0);
     this.time = s.time; this.steps = s.steps;
     this.stats = { ...this.stats, vol1: this.V0, vol0: this.V0 };
     this.computeStats();
+  }
+
+  /** Set the temperature: both liquids of a cell at T, unless D gives their difference (T_wax - T_water). */
+  private uploadT(T: Float32Array, D?: Float32Array): void {
+    const n = this.nx * this.ny, rgba = new Float32Array(4 * n);
+    for (let q = 0; q < n; q++) { rgba[4 * q] = T[q]; rgba[4 * q + 1] = D ? D[q] : 0; }
+    this.k.upload(this.T[0], rgba);
   }
 
   private freeTextures(): void {
@@ -176,14 +186,14 @@ export class WebGLSim implements Solver {
   labelBlobs(elapsed: number): BlobCounts {
     const blobs = this.blobsOn && this.coloursLive, min = this.p.freezeF ? 0 : this.p.minBubble;
     if (!blobs && !(min > 0)) return this.blobs.counts;
-    const C = blobs ? this.readColours() : [this.readField('F').data], T = this.readField('T').data;
+    const C = blobs ? this.readColours() : [this.readField('F').data], Tf = this.readField('T'), T = Tf.data;
     const removed = this.inclusions.update(C, T, min);
     const sorted = blobs && this.blobs.update(C, T, this.p, elapsed, this.umax * this.p.blobEvery / this.h);
     if (removed || sorted) {
       const F = blobs ? totalWax(C, this.nx * this.ny) : C[0];
       if (blobs) this.setColours(C, F);
       this.k.upload(this.F[0], F);
-      if (removed) this.k.upload(this.T[0], T);
+      if (removed) this.uploadT(T, Tf.rgba!.filter((_, i) => i % 4 === 1));
     }
     return Object.assign(this.blobs.counts, this.inclusions.counts);
   }
@@ -292,13 +302,20 @@ export class WebGLSim implements Solver {
     if (first) k.clear(this.Ten[0]);
   }
 
-  /** Carry T with the flow (two sweeps T[0] → T[1] → T[2]), then conduct into T[1] and make it current. */
+  /**
+   * Carry the heat with the flow (two sweeps T[0] → T[1] → T[2]), then conduct into T[1] and make
+   * it current. With the wax moving, each liquid's heat goes with that liquid (heatPhase); with the
+   * wax frozen, T moves as one field (heatAdvect).
+   */
   private heatStep(dt: number, yFirst: boolean, Fnew: Texture): void {
     const k = this.k, N = this.gridSize, h = this.h, [T0, T1, T2] = this.T;
-    let src = T0, dst = T1;
+    const phases = !this.p.freezeF, th = thermalProperties(this.p);
+    let src = T0, dst = T1, first = 1;
     for (const axis of yFirst ? ['y', 'x'] as const : ['x', 'y'] as const) {
-      k.run('heatAdvect' + axis.toUpperCase(), dst, { N, h, tT: src, tTstart: T0, tVel: axis === 'x' ? this.U[0] : this.V[0], dt });
-      src = dst; dst = T2;
+      const A = axis.toUpperCase(), tVel = axis === 'x' ? this.U[0] : this.V[0];
+      if (phases) k.run('heatPhase' + A, dst, { N, h, tT: src, tTstart: T0, tF: this.F[0], tVel, dt, rc1: th.rc1, rc2: th.rc2, first });
+      else k.run('heatAdvect' + A, dst, { N, h, tT: src, tTstart: T0, tVel, dt });
+      src = dst; dst = T2; first = 0;
     }
     k.run('heatDiffuse', T1, { N, h, tT: T2, tF: Fnew, dt, ...this.heatUniforms });
     this.T = [T1, T0, T2];

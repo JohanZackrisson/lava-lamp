@@ -108,7 +108,16 @@ keep.
 **Heat.** Temperature `T` (°C) lives at the cell centres. Each step it is carried by the same
 face velocities and in the same two directional sweeps as the interface, in conservative form
 with a van Leer limited face value; the dilation term uses the value from the start of the step,
-as Weymouth–Yue do for the volume fraction, so a uniform temperature stays exactly uniform. Then
+as Weymouth–Yue do for the volume fraction, so a uniform temperature stays exactly uniform. In
+cells that hold both liquids, each has its own temperature (the texture keeps the mixture `T`,
+which everything else reads, and `D` = T_wax − T_water), and each liquid's heat moves with that
+liquid's own volume through the face: the wax with the same PLIC flux as the interface, the water
+with the rest. A drop a few cells across therefore takes its heat along as it moves; with one
+temperature per cell its rim cells averaged it with the liquid's, which the liquid then left
+behind (a 2 mm drop lost half its excess heat in 2 s that way, with conduction off). Inside a
+mixed cell the two temperatures relax towards each other through the interface (length ~h, the
+liquids' centres F·h/2 and (1−F)·h/2 from it). With the wax frozen (`freezeF`), `T` moves as one
+field. Then
 it conducts, explicitly (heat conducts so slowly that its time-step limit, seconds, never binds),
 with the harmonic mean of the two cells' conductivities on each face. The boundary conditions:
 
@@ -180,7 +189,7 @@ results on every machine. Set `HARDWARE_GPU=1` to run them on the graphics card 
 | `tests/gpu/state.test.ts` | a run saved to a snapshot and loaded into a fresh solver carries on exactly as the original |
 | `tests/unit/inclusions.test.ts` | pockets of liquid in the wax and specks of wax below the size are removed with the volume kept (also when the body taking it is small) and no hot spot left; larger ones, the wall film and the film between two blobs are left alone |
 | `tests/gpu/inclusions.test.ts` | a two-cell pocket of liquid inside a resting pool is filled at the next round, with the volume kept and the pool still at rest (blobs on and off); a pocket just above the size is kept and, with the small-body curvature, stays still |
-| `tests/gpu/small-drops.test.ts` | with the lamp's liquids, a 2 mm drop (2.6 cells of radius) stays round as it rises, at the speed a finer grid gives, and drops of 1.3 and 2.6 cells of radius stay still without gravity |
+| `tests/gpu/small-drops.test.ts` | with the lamp's liquids, a 2 mm drop (2.6 cells of radius) stays round as it rises, at the speed a finer grid gives, and drops of 1.3 and 2.6 cells of radius stay still without gravity; a rising warm drop keeps its heat when nothing conducts |
 | `tests/gpu/lamp.test.ts` | with the lamp's liquids: cold wax rests at the bottom; wax lighter than the liquid rises out of the pool, and does not touch the side walls when the liquid wets the glass |
 
 The solver tests keep liquid-sim's water and oil (`tests/shared/reference.ts`), so the reused

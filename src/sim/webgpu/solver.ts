@@ -27,7 +27,9 @@ interface Bound { kernel: string; group: GPUBindGroup }
 interface BindGroups {
   sweep: Record<'first' | 'second', Record<'x' | 'y', Bound>>;
   heatSweep: Record<'first' | 'second', Record<'x' | 'y', Bound>>;
-  heatDiffuse: Bound; copyT: Bound;
+  heatPhase: Record<'first' | 'second', Record<'x' | 'y', Bound>>;
+  /** [0]: after heatAdvect (no D), [1]: after heatPhase */
+  heatDiffuse: Bound[]; copyT: Bound;
   curvature: Bound; curvatureFill: Bound;
   beta: Bound; coarsenBeta: Bound[];
   momentum: Bound[][];
@@ -72,6 +74,9 @@ export class WebGPUSim implements Solver {
   /** T[0]: current temperature, T[1]: after the first sweep, T[2]: after the second; conduction
    *  writes T[1], which is copied back to T[0] */
   T: GPUBuffer[] = [];
+  /** with T, the rest of the heat state (D = T_wax - T_water, the wax fraction the sweeps see, -, -):
+   *  [0] current, [1] after the first sweep, [2] after the second; conduction writes [0] */
+  H: GPUBuffer[] = [];
   /** [0]: current velocity, [1]: before projection, [2]: after the first RK stage */
   U: GPUBuffer[] = [];
   V: GPUBuffer[] = [];
@@ -168,6 +173,7 @@ export class WebGPUSim implements Solver {
 
     this.F = [B(nx * ny), B(nx * ny), B(nx * ny)];
     this.T = [B(nx * ny), B(nx * ny), B(nx * ny)];
+    this.H = [B(4 * nx * ny), B(4 * nx * ny), B(4 * nx * ny)];
     this.U = [B((nx + 1) * ny), B((nx + 1) * ny), B((nx + 1) * ny)];
     this.V = [B(nx * (ny + 1)), B(nx * (ny + 1)), B(nx * (ny + 1))];
     this.K = B(nx * ny * 4); this.Kraw = B(nx * ny * 4);
@@ -205,7 +211,10 @@ export class WebGPUSim implements Solver {
     this.dev.queue.writeBuffer(this.F[0], 0, F0);
     this.setColours(null, F0);
     this.V0 = F0.reduce((a, b) => a + b, 0);
-    this.dev.queue.writeBuffer(this.T[0], 0, initialTemperature(p, F0, nx, ny, h));
+    const D0 = new Float32Array(nx * ny), H0 = new Float32Array(4 * nx * ny);
+    this.dev.queue.writeBuffer(this.T[0], 0, initialTemperature(p, F0, nx, ny, h, D0));
+    D0.forEach((d, i) => { H0[4 * i] = d; });
+    this.dev.queue.writeBuffer(this.H[0], 0, H0);
     this.buildBindGroups();
     this.setupRendering();
     this.generation++;
@@ -218,6 +227,7 @@ export class WebGPUSim implements Solver {
     this.reset(s.params);
     const f = s.fields, q = this.dev.queue;
     q.writeBuffer(this.F[0], 0, f.F); q.writeBuffer(this.T[0], 0, f.T);
+    if (f.D) { const H = new Float32Array(4 * f.D.length); f.D.forEach((d, i) => { H[4 * i] = d; }); q.writeBuffer(this.H[0], 0, H); }
     q.writeBuffer(this.U[0], 0, f.U); q.writeBuffer(this.V[0], 0, f.V); q.writeBuffer(this.P, 0, f.P);
     this.setColours(f.C ? Array.from({ length: BLOB_COLOURS }, (_, c) => f.C!.subarray(c * f.F.length, (c + 1) * f.F.length)) : null, f.F);
     this.V0 = f.F.reduce((a, b) => a + b, 0);
@@ -250,6 +260,9 @@ export class WebGPUSim implements Solver {
     };
     const T = this.T, heatSweep = (axis: 'x' | 'y', Ts: GPUBuffer, Tout: GPUBuffer): Bound =>
       this.bind('heatAdvect' + axis.toUpperCase(), { grid, params, Ts, Tstart: T[0], Vel: axis === 'x' ? U[0] : V[0], Tout });
+    const Hh = this.H, phaseSweep = (axis: 'x' | 'y', k: number): Bound => this.bind('heatPhase' + axis.toUpperCase(), {
+      grid, params, variant: this.variants.stage[k], Ts: T[k], Hs: Hh[k], Tstart: T[0], Hstart: Hh[0], F0: F[0],
+      Vel: axis === 'x' ? U[0] : V[0], Tout: T[k + 1], Hout: Hh[k + 1] });
     const R = this.reduction, H = this.heatReduction;
     this.bg = {
       sweep: {
@@ -260,7 +273,11 @@ export class WebGPUSim implements Solver {
         first: { x: heatSweep('x', T[0], T[1]), y: heatSweep('y', T[0], T[1]) },
         second: { x: heatSweep('x', T[1], T[2]), y: heatSweep('y', T[1], T[2]) },
       },
-      heatDiffuse: this.bind('heatDiffuse', { grid, params, Ts: T[2], Fs: Fnew, Tout: T[1] }),
+      heatPhase: {
+        first: { x: phaseSweep('x', 0), y: phaseSweep('y', 0) },
+        second: { x: phaseSweep('x', 1), y: phaseSweep('y', 1) },
+      },
+      heatDiffuse: [0, 1].map(k => this.bind('heatDiffuse', { grid, params, variant: this.variants.stage[k], Ts: T[2], Fs: Fnew, Hs: Hh[2], Tout: T[1], Hout: Hh[0] })),
       copyT: this.bind('copy', { grid, Src: T[1], Dst: T[0] }),
       heatStats: this.bind('heatStats', { grid, params, Ts: T[0], Fs: F[0], Out: H[0].buf }),
       heatReduce: H.slice(1).map((S, i) => this.bind('reduce', { red: S.uniform!, In: H[i].buf, Out: S.buf })),
@@ -420,13 +437,17 @@ export class WebGPUSim implements Solver {
     });
   }
 
-  /** T carried in two sweeps, then conducted into T[1] (copied to T[0] at the end of the step). */
+  /**
+   * The heat carried in two sweeps (each liquid's with that liquid, unless the wax is frozen), then
+   * conducted into T[1] (copied to T[0] at the end of the step) and H[0].
+   */
   private encodeHeat(pass: GPUComputePassEncoder, yFirst: boolean): void {
-    const { nx, ny } = this, s = this.bg.heatSweep;
+    const { nx, ny } = this, phases = !this.p.freezeF;
+    const s = phases ? this.bg.heatPhase : this.bg.heatSweep;
     const [a, b] = yFirst ? ['y', 'x'] as const : ['x', 'y'] as const;
     this.dispatch(pass, s.first[a], nx, ny);
     this.dispatch(pass, s.second[b], nx, ny);
-    this.dispatch(pass, this.bg.heatDiffuse, nx, ny);
+    this.dispatch(pass, this.bg.heatDiffuse[phases ? 1 : 0], nx, ny);
   }
 
   private encodeCoefficients(pass: GPUComputePassEncoder): void {
@@ -563,7 +584,11 @@ export class WebGPUSim implements Solver {
   async readField(name: FieldName): Promise<Field> {
     const data = await this.readBuffer({ F: this.F[0], U: this.U[0], V: this.V[0], P: this.P, K: this.K, T: this.T[0] }[name]);
     const w = name === 'U' ? this.nx + 1 : this.nx, h = name === 'V' ? this.ny + 1 : this.ny;
-    return { data, w, h, rgba: name === 'K' ? data : null };
+    if (name !== 'T') return { data, w, h, rgba: name === 'K' ? data : null };
+    // T with the rest of the heat state, laid out as the WebGL texture: (T, D, -, -)
+    const H = await this.readBuffer(this.H[0]), n = w * h, rgba = new Float32Array(4 * n);
+    for (let q = 0; q < n; q++) { rgba[4 * q] = data[q]; rgba[4 * q + 1] = H[4 * q]; }
+    return { data, w, h, rgba };
   }
 
   // ---------- profiling ----------
