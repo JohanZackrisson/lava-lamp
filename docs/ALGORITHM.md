@@ -78,6 +78,13 @@ The interfacial tension pulls on the surface in proportion to its curvature.
   surface's height to sub-cell accuracy. The curvature is the second derivative of those heights.
 - **Steep surfaces:** where the surface is steep the columns run sideways instead.
 - **Fallback:** where no clean column exists, the curvature is filled in from the neighbours.
+- **Small bodies:** a drop or pocket up to 10 cells across, with no wax of another colour
+  touching it, is too small for height functions. Its curvature comes from a circle fitted
+  through the middles of its own interface segments within 5 cells. The part of that curvature
+  that would push the body as a whole is taken out. Which bodies count as small is decided per
+  body: each cell first finds the extent of the wax (or liquid) connected to it, so every cell of
+  a body decides alike. When this was decided per cell, two small blobs 5–10 cells apart pushed
+  each other away (the preset "Test: two small drops side by side" shows that case).
 
 The force is applied as balanced-force CSF (continuum surface force). It enters the momentum
 equation exactly the way the pressure gradient does, so a drop at rest stays nearly at rest:
