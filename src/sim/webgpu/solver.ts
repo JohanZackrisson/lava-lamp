@@ -6,7 +6,7 @@
 //   - all bind groups are built once per reset, so a step only records dispatches.
 
 import {
-  DEFAULTS, SMALL_SOLVE_CELLS, gridLayout, multigridLevels, sorOmega, reductionChain,
+  DEFAULTS, SMALL_SOLVE_CELLS, SMALL_BODY, gridLayout, multigridLevels, sorOmega, reductionChain,
   stableTimeStep, advanceBy, bodyForcing, initialVolumeFraction, lampPeakFlux, initialTemperature, referenceDensity, thermalProperties, coolZoneLoss, heatZoneFraction,
   type SimParams, type LevelSize,
 } from '../physics';
@@ -28,6 +28,8 @@ interface BindGroups {
   sweep: Record<'first' | 'second', Record<'x' | 'y', Bound>>;
   heatSweep: Record<'first' | 'second', Record<'x' | 'y', Bound>>;
   heatDiffuse: Bound; copyT: Bound;
+  /** the bodies (bodiesInit, then SMALL_BODY rounds of bodiesStep between R[0] and R[1]) */
+  bodiesInit: Bound; bodiesStep: Bound[];
   curvature: Bound; curvatureFill: Bound;
   beta: Bound; coarsenBeta: Bound[];
   momentum: Bound[][];
@@ -36,7 +38,7 @@ interface BindGroups {
   levels: { redZero: Bound; red: Bound; black: Bound; restrict?: Bound; prolong?: Bound; directSolve?: Bound }[];
   copyF: Bound;
   /** blobs: per colour its sweeps, copy back, curvature and tension (first colour / later ones) */
-  colours: { sweep: Record<'first' | 'second', Record<'x' | 'y', Bound>>; copy: Bound; curvature: Bound; curvatureFill: Bound; tension: Bound[] }[];
+  colours: { sweep: Record<'first' | 'second', Record<'x' | 'y', Bound>>; copy: Bound; bodiesInit: Bound; curvature: Bound; curvatureFill: Bound; tension: Bound[] }[];
   sumColours: Bound;
   momentumBlobs: Bound[][];
   stats: Bound; reduce: Bound[];
@@ -77,6 +79,8 @@ export class WebGPUSim implements Solver {
   V: GPUBuffer[] = [];
   P!: GPUBuffer;
   K!: GPUBuffer; Kraw!: GPUBuffer;
+  /** the bodies, for the small-body curvature (ping-pong) */
+  R: GPUBuffer[] = [];
   /** blobs: the wax's colours C[k] ([0] current, [1], [2] after the sweeps), and their summed tension on the faces */
   C: GPUBuffer[][] = [];
   Ten!: GPUBuffer;
@@ -171,6 +175,7 @@ export class WebGPUSim implements Solver {
     this.U = [B((nx + 1) * ny), B((nx + 1) * ny), B((nx + 1) * ny)];
     this.V = [B(nx * (ny + 1)), B(nx * (ny + 1)), B(nx * (ny + 1))];
     this.K = B(nx * ny * 4); this.Kraw = B(nx * ny * 4);
+    this.R = [B(nx * ny * 4), B(nx * ny * 4)];
     this.C = Array.from({ length: BLOB_COLOURS }, () => [B(nx * ny), B(nx * ny), B(nx * ny)]);
     this.Ten = B(2 * (nx + 1) * (ny + 1));
     this.blobs = new BlobTracker(nx, ny);
@@ -264,7 +269,9 @@ export class WebGPUSim implements Solver {
       copyT: this.bind('copy', { grid, Src: T[1], Dst: T[0] }),
       heatStats: this.bind('heatStats', { grid, params, Ts: T[0], Fs: F[0], Out: H[0].buf }),
       heatReduce: H.slice(1).map((S, i) => this.bind('reduce', { red: S.uniform!, In: H[i].buf, Out: S.buf })),
-      curvature: this.bind('curvature', { grid, params, Fs: Fnew, Ft: Fnew, Kout: this.Kraw }),
+      bodiesInit: this.bind('bodiesInit', { grid, Fs: Fnew, Ft: Fnew, Rout: this.R[0] }),
+      bodiesStep: [this.bind('bodiesStep', { grid, Rin: this.R[0], Rout: this.R[1] }), this.bind('bodiesStep', { grid, Rin: this.R[1], Rout: this.R[0] })],
+      curvature: this.bind('curvature', { grid, params, Fs: Fnew, Rs: this.R[SMALL_BODY % 2], Kout: this.Kraw }),
       curvatureFill: this.bind('curvatureFill', { grid, Kin: this.Kraw, Fs: Fnew, Kout: this.K }),
       beta: this.bind('beta', { grid, params, Fs: Fnew, Ts: this.T[1], BetaX: L0.bx, BetaY: L0.by }),
       coarsenBeta: this.levels.slice(1).map((L, i) =>
@@ -292,7 +299,8 @@ export class WebGPUSim implements Solver {
         return {
           sweep: { first: { x: cs('x', Ck[0], Ck[1]), y: cs('y', Ck[0], Ck[1]) }, second: { x: cs('x', Ck[1], Ck[2]), y: cs('y', Ck[1], Ck[2]) } },
           copy: this.bind('copy', { grid, Src: Ck[2], Dst: Ck[0] }),
-          curvature: this.bind('curvature', { grid, params, Fs: Ck[2], Ft: F[2], Kout: this.Kraw }),
+          bodiesInit: this.bind('bodiesInit', { grid, Fs: Ck[2], Ft: F[2], Rout: this.R[0] }),
+          curvature: this.bind('curvature', { grid, params, Fs: Ck[2], Rs: this.R[SMALL_BODY % 2], Kout: this.Kraw }),
           curvatureFill: this.bind('curvatureFill', { grid, Kin: this.Kraw, Fs: Ck[2], Kout: this.K }),
           tension: [this.variants.redZero, this.variants.red].map(variant =>
             this.bind('tension', { grid, params, variant, Cs: Ck[2], Ks: this.K, Ts: this.T[1], Ten: this.Ten })),
@@ -408,12 +416,19 @@ export class WebGPUSim implements Solver {
     this.dispatch(pass, this.bg.sumColours, nx, ny);
   }
 
+  /** The bodies of one wax field into R[SMALL_BODY % 2], for the small-body curvature. */
+  private encodeBodies(pass: GPUComputePassEncoder, init: Bound): void {
+    this.dispatch(pass, init, this.nx, this.ny);
+    for (let s = 0; s < SMALL_BODY; s++) this.dispatch(pass, this.bg.bodiesStep[s % 2], this.nx, this.ny);
+  }
+
   /** blobs: curvature of each colour in use and the sum of their tensions on the faces, into Ten */
   private encodeColourTension(pass: GPUComputePassEncoder): void {
     const { nx, ny } = this;
     let first = true;
     this.bg.colours.forEach((c, k) => {
       if (!this.blobs.active[k]) return;
+      this.encodeBodies(pass, c.bodiesInit);
       this.dispatch(pass, c.curvature, nx, ny); this.dispatch(pass, c.curvatureFill, nx, ny);
       this.dispatch(pass, c.tension[first ? 0 : 1], nx + 1, ny + 1);
       first = false;
@@ -442,7 +457,7 @@ export class WebGPUSim implements Solver {
     this.encodeHeat(pass, this.steps % 2 === 1);
     const blobs = this.blobsOn;
     if (blobs) this.encodeColourTension(pass);
-    else { this.dispatch(pass, bg.curvature, nx, ny); this.dispatch(pass, bg.curvatureFill, nx, ny); }
+    else { this.encodeBodies(pass, bg.bodiesInit); this.dispatch(pass, bg.curvature, nx, ny); this.dispatch(pass, bg.curvatureFill, nx, ny); }
     this.encodeCoefficients(pass);
     for (let k = 0; k < 2; k++) {
       for (const m of (blobs ? bg.momentumBlobs : bg.momentum)[k]) this.dispatch(pass, m, nx + 1, ny + 1);
@@ -597,7 +612,7 @@ export class WebGPUSim implements Solver {
       overhead = Math.min(overhead, performance.now() - t0);
     }
     const vof = await time(ps => this.encodeInterface(ps, false));
-    const curvature = await time(ps => { this.dispatch(ps, bg.curvature, nx, ny); this.dispatch(ps, bg.curvatureFill, nx, ny); });
+    const curvature = await time(ps => { this.encodeBodies(ps, bg.bodiesInit); this.dispatch(ps, bg.curvature, nx, ny); this.dispatch(ps, bg.curvatureFill, nx, ny); });
     const coefficients = await time(ps => this.encodeCoefficients(ps));
     const momentum = await time(ps => { for (const m of bg.momentum[0]) this.dispatch(ps, m, nx + 1, ny + 1); });
     const vcycle = await time(ps => { this.dispatch(ps, bg.divergence, nx, ny); this.encodeVcycle(ps, 0, true); });

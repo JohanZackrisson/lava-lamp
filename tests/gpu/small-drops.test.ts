@@ -42,4 +42,23 @@ describe.each(engines)('$name', ({ make, available }) => {
       expect((await sim.computeStats()).umax).toBeLessThan(5e-5);
     }
   }, 600_000);
+
+  // The small-body test is the body's, not each cell's: when it was per cell (is the body inside a
+  // window around this cell?), two drops 6 cells apart had the fit on their near sides and height
+  // functions on their far sides, and pushed each other to the walls at 20 mm/s.
+  it.skipIf(!available)('keeps two small drops side by side still without gravity', async () => {
+    for (const pairGap of [3, 6, 9]) {
+      const sim = await make({ ...drop, H: 0.025, init: 'pair', dropR: 0.0015, pairGap, g: 0 } as SimParams);
+      const xs = async () => {
+        const F = await field(sim, 'F'), n = sim.nx;
+        let a = 0, A = 0, b = 0, B = 0;
+        for (let q = 0; q < F.length; q++) { const i = q % n; if (i < n / 2) { a += F[q] * i; A += F[q]; } else { b += F[q] * i; B += F[q]; } }
+        return [a / A, b / B];
+      };
+      const [l0, r0] = await xs();
+      sim.advance(1, 100_000);
+      const [l1, r1] = await xs();
+      expect(Math.max(Math.abs(l1 - l0), Math.abs(r1 - r0)), `gap ${pairGap}`).toBeLessThan(0.1);   // cells
+    }
+  }, 600_000);
 });
