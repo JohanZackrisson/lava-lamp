@@ -71,22 +71,20 @@ vec2 interfaceNormal(sampler2D t, ivec2 c){
 // Wax volume (in cell units) carried through each face during one directional sweep:
 // the part of the upwind cell's PLIC polygon that lies within distance |u|·dt of the face.
 // Written for the x direction; the y version swaps the roles of the axes.
-const fluxKernel = (axis: Axis) => {
+// The same, as a function of the face f (below / left of cell f) and its velocity u, reading the
+// wax fraction with F(c) and its normal with normal(c): shared by fluxKernel and heatPhaseKernel.
+const waxFlux = (axis: Axis, F: string, normal: string) => {
   const X = axis === 'x';
   const e = X ? 'ivec2(1,0)' : 'ivec2(0,1)';
   const along = X ? 'x' : 'y', across = X ? 'y' : 'x';
-  return HEADER + PLIC + `
-uniform sampler2D tF, tVel; uniform float dt;
-void main(){
-  ivec2 c = ivec2(gl_FragCoord.xy);
-  if (c.${along}==0 || c.${along}==N.${along}) { o = vec4(0); return; }   // walls
-  float u = texelFetch(tVel,c,0).r;
+  return `
+float waxFlux(ivec2 f, float u){
   float courant = abs(u)*dt/h;
-  ivec2 up = u > 0.0 ? c - ${e} : c;                         // upwind cell
-  float Fup = texelFetch(tF,up,0).r;
+  ivec2 up = u > 0.0 ? f - ${e} : f;                         // upwind cell
+  float Fup = ${F}(up);
   float frac = Fup;                                           // full or empty cell: no geometry needed
   if (Fup > 1e-6 && Fup < 1.0-1e-6 && courant > 0.0) {
-    vec2 m = interfaceNormal(tF,up);
+    vec2 m = ${normal}(up);
     if (m != vec2(0.0)) {
       float a = lineConstant(abs(m.x),abs(m.y),Fup);
       float s0 = u > 0.0 ? 1.0 - courant : 0.0;              // start of the outgoing strip
@@ -95,7 +93,20 @@ void main(){
       frac = cutVolume(m1/s, m2/s, (a - abs(m.${along})*s0)/s);
     }
   }
-  o = vec4(sign(u)*courant*frac, 0, 0, 0);
+  return sign(u)*courant*frac;
+}`;
+};
+const fluxKernel = (axis: Axis) => {
+  const along = axis === 'x' ? 'x' : 'y';
+  return HEADER + PLIC + `
+uniform sampler2D tF, tVel; uniform float dt;
+float Fraw(ivec2 c){ return texelFetch(tF,c,0).r; }
+vec2 normalF(ivec2 c){ return interfaceNormal(tF,c); }
+` + waxFlux(axis, 'Fraw', 'normalF') + `
+void main(){
+  ivec2 c = ivec2(gl_FragCoord.xy);
+  if (c.${along}==0 || c.${along}==N.${along}) { o = vec4(0); return; }   // walls
+  o = vec4(waxFlux(c, texelFetch(tVel,c,0).r), 0, 0, 0);
 }`;
 };
 
@@ -141,6 +152,68 @@ void main(){
   ivec2 c = ivec2(gl_FragCoord.xy);
   float T0 = texelFetch(tTstart,c,0).r;
   o = vec4(texelFetch(tT,c,0).r + (faceFlux(c,T0) - faceFlux(c+${e},T0)),0,0,0);
+}`;
+};
+
+// With the wax moving (the usual case), the heat of each liquid is carried separately, so a warm
+// drop takes its heat along instead of smearing it over the cells around it. The heat state is
+// (T, D, Fh): T the cell's temperature (the heat-capacity weighted mean of the two liquids, what
+// everything else reads), D = T_wax - T_water inside cells that hold both, and Fh the wax fraction
+// as the heat sweeps see it. Each liquid's temperature-volume moves with that liquid's own volume
+// flux through the face: the wax with the geometric VOF flux Φ (tPhi, the sum over all colours),
+// the water with the rest of the face's volume, cr - Φ, each at a van Leer face value of its own
+// temperature. The dilation term goes to the liquid that gets it in the VOF update (the wax where
+// F > 1/2 at the start of the step). The update is written relative to the start values, like
+// heatAdvect, so a uniform temperature stays exactly uniform.
+const heatPhaseKernel = (axis: Axis) => {
+  const e = axis === 'x' ? 'ivec2(1,0)' : 'ivec2(0,1)', along = axis;
+  return HEADER + `
+uniform sampler2D tT, tTstart, tF, tVel; uniform float dt, rc1, rc2; uniform int first;
+// tT: (T, D, Fh) before this sweep; tTstart, tF: the heat state and the wax at the start of the step
+ivec2 inGrid(ivec2 c){ return clamp(c, ivec2(0), N-1); }
+float Fraw(ivec2 c){ c = inGrid(c); return first == 1 ? texelFetch(tF,c,0).r : texelFetch(tT,c,0).b; }
+float Fnow(ivec2 c){ return clamp(Fraw(c), 0.0, 1.0); }
+` + PLIC.replace('vec2 interfaceNormal(sampler2D t, ivec2 c)', 'vec2 normalNow(ivec2 c)').replace(/cellAt\(t, /g, 'Fraw(')
+  + waxFlux(axis, 'Fraw', 'normalNow') + `
+float waxShare(float F){ float a = F*rc1; return a/(a + (1.0-F)*rc2); }   // the wax's share of the heat capacity
+// (T_wax, T_water) of a cell; where a liquid is absent its temperature is the cell's (D = 0 there)
+vec2 split(vec4 s, float F){ float w = waxShare(F); return vec2(s.r + (1.0-w)*s.g, s.r - w*s.g); }
+vec2 phasesNow(ivec2 c){ c = inGrid(c); return split(texelFetch(tT,c,0), Fnow(c)); }
+float vanLeer(float du, float dd){ return du*dd > 0.0 ? 2.0*du*dd/(du+dd) : 0.0; }
+// face values (wax, water) through the face below / left of cell f. A liquid's slope is used only
+// where all three cells of the stencil hold some of it: elsewhere its upwind value alone.
+vec2 faceT(ivec2 f, float cr){
+  bool pos = cr > 0.0;
+  ivec2 u = pos ? f-${e} : f, d = pos ? f : f-${e}, uu = pos ? f-2*${e} : f+${e};
+  vec2 Tu = phasesNow(u), Td = phasesNow(d), Tuu = phasesNow(uu);
+  float Fu = Fnow(u), Fd = Fnow(d), Fuu = Fnow(uu);
+  float k = 0.5*(1.0-abs(cr));
+  float s1 = min(Fu, min(Fd, Fuu)) > 0.01 ? vanLeer(Tu.x - Tuu.x, Td.x - Tu.x) : 0.0;
+  float s2 = max(Fu, max(Fd, Fuu)) < 0.99 ? vanLeer(Tu.y - Tuu.y, Td.y - Tu.y) : 0.0;
+  return Tu + k*vec2(s1, s2);
+}
+float courant(ivec2 f){ return (f.${along}==0 || f.${along}==N.${along}) ? 0.0 : texelFetch(tVel,f,0).r*dt/h; }
+void main(){
+  ivec2 c = ivec2(gl_FragCoord.xy), r = c + ${e};
+  float F0 = texelFetch(tF,c,0).r, F = Fnow(c);
+  vec2 Ts = split(texelFetch(tTstart,c,0), clamp(F0, 0.0, 1.0)), Tc = phasesNow(c);
+  float cc = F0 > 0.5 ? 1.0 : 0.0;
+  float crL = courant(c), crR = courant(r);
+  // wax volume in through the left (lower) face and out through the right (upper) one
+  float phL = crL != 0.0 ? waxFlux(c, texelFetch(tVel,c,0).r) : 0.0, phR = crR != 0.0 ? waxFlux(r, texelFetch(tVel,r,0).r) : 0.0;
+  vec2 fL = crL != 0.0 ? faceT(c, crL) : Tc, fR = crR != 0.0 ? faceT(r, crR) : Tc;
+  float du = texelFetch(tVel,r,0).r - texelFetch(tVel,c,0).r;
+  float Fn = Fraw(c) + (-(phR - phL) + cc*du*dt/h);
+  float n1 = F*(Tc.x - Ts.x) + phL*(fL.x - Ts.x) - phR*(fR.x - Ts.x);
+  float n2 = (1.0-F)*(Tc.y - Ts.y) + (crL-phL)*(fL.y - Ts.y) - (crR-phR)*(fR.y - Ts.y);
+  // no new extremes: a liquid nearly gone from the cell can otherwise divide by a tiny volume
+  vec2 lo = min(min(Tc, Ts), min(fL, fR)), hi = max(max(Tc, Ts), max(fL, fR));
+  float T1 = clamp(Ts.x + n1/max(Fn, 1e-6), lo.x, hi.x), T2 = clamp(Ts.y + n2/max(1.0-Fn, 1e-6), lo.y, hi.y);
+  Fn = clamp(Fn, 0.0, 1.0);
+  if (Fn < 1e-6) T1 = T2;
+  if (Fn > 1.0-1e-6) T2 = T1;
+  float w = waxShare(Fn);
+  o = vec4(T2 + w*(T1 - T2), T1 - T2, Fn, 0);   // exactly T where T1 = T2
 }`;
 };
 
@@ -219,6 +292,8 @@ bool smallBody(vec2 r){ return r.x >= 0.0 && r.x != LARGE; }   // a member of a 
 export const SHADERS: Record<string, string> = {
   heatAdvectX: heatAdvectKernel('x'),
   heatAdvectY: heatAdvectKernel('y'),
+  heatPhaseX: heatPhaseKernel('x'),
+  heatPhaseY: heatPhaseKernel('y'),
 
   // Explicit conduction with the heat sources and losses:
   //   (H(T_new) - H(T))/dt = Σ_faces k_f (T_nb - T)/h² + (lamp - loss)/h
@@ -240,7 +315,13 @@ void main(){
     s += 2.0*k*kn/(k+kn)*(cellAt(tT,n) - T)/(h*h);
   }
   s += (lampFlux(c) - heatLoss(c,T,k))/h - zoneLoss(c,T,F,dt);
-  o = vec4(addHeat(F, T, dt*s),0,0,0);
+  // Both liquids of a cell warm by the same amount; then the difference D between them relaxes
+  // through the interface inside the cell (length ~h, the liquids' centres F·h/2 and (1-F)·h/2
+  // from it), implicitly, keeping T: a sliver of one liquid takes the other's temperature at once.
+  float D = texelFetch(tT,c,0).g;
+  if (F < 1e-6 || F > 1.0-1e-6) D = 0.0;
+  else D /= 1.0 + dt*2.0/(h*h*(F/k1 + (1.0-F)/k2))*(1.0/(F*rc1) + 1.0/((1.0-F)*rc2));
+  o = vec4(addHeat(F, T, dt*s), D, F, 0);
 }`,
 
   // Per cell: (heat stored above room temperature (J/m), heat lost through its walls (W/m), T, -T),

@@ -429,14 +429,23 @@ export function thermalProperties(p: SimParams): { rc1: number; rc2: number; lat
 export const referenceDensity = (p: SimParams): number => 0.5 * (p.rho1 + p.rho2);
 
 /** Initial temperature in every cell (°C), given the initial wax fraction. */
-export function initialTemperature(p: SimParams, F: Float32Array, nx: number, ny: number, h: number): Float32Array<ArrayBuffer> {
-  const T = new Float32Array(nx * ny), k = (p.initWaveMode || 1) * Math.PI / p.L;
+/**
+ * The starting temperature. Where the wax starts at a temperature of its own and D is given, a cell
+ * holding both liquids gets each its own (D = T_wax - T_water, T their heat-capacity weighted mean);
+ * without D, T is their volume-weighted mean.
+ */
+export function initialTemperature(p: SimParams, F: Float32Array, nx: number, ny: number, h: number, D?: Float32Array): Float32Array<ArrayBuffer> {
+  const T = new Float32Array(nx * ny), k = (p.initWaveMode || 1) * Math.PI / p.L, th = thermalProperties(p);
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
     const x = (i + 0.5) * h, y = (j + 0.5) * h, f = F[j * nx + i];
     const liquid = p.Tinit + (p.TinitSlope || 0) * y + (p.TinitWave || 0) * Math.cos(k * x);
     // 'collide': the lower drop warmer (it rises), the upper one cooler (it sinks)
     const wax = p.init === 'collide' ? p.Tinit + (y < 0.5 * ny * h ? 1 : -1) * (p.collideDT ?? 5) : p.TinitWax;
-    T[j * nx + i] = wax === undefined ? liquid : f * wax + (1 - f) * liquid;
+    if (wax === undefined) T[j * nx + i] = liquid;
+    else if (D && f > 1e-6 && f < 1 - 1e-6) {
+      const w = f * th.rc1 / (f * th.rc1 + (1 - f) * th.rc2);
+      T[j * nx + i] = liquid + w * (wax - liquid); D[j * nx + i] = wax - liquid;
+    } else T[j * nx + i] = f * wax + (1 - f) * liquid;
   }
   return T;
 }

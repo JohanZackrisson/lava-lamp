@@ -43,6 +43,30 @@ describe.each(engines)('$name', ({ make, available }) => {
     }
   }, 600_000);
 
+  // With T carried as one field, the cells at the rim of a moving drop averaged its heat with the
+  // liquid's, and the liquid left the averaged heat behind: with conduction off, a 2 mm drop 9 °C
+  // warmer than the liquid lost half of its excess heat in 2 s. Each liquid's heat now moves with
+  // that liquid.
+  it.skipIf(!available)('lets a rising warm drop keep its heat when nothing conducts', async () => {
+    const sim = await make({ ...drop, H: 0.06, dropY: 0.2, Troom: 49, Tinit: 49, TinitWax: 58, k1: 1e-4, k2: 1e-4 } as SimParams);
+    const p = sim.p, rc1 = p.rho1 * p.cp1, rc2 = p.rho2 * p.cp2, n = sim.nx * sim.ny;
+    /** the wax's heat above the liquid's 49 °C (in °C · cells), and its height (m) */
+    const excess = async () => {
+      const F = await field(sim, 'F'), T = await sim.readField('T');
+      let E = 0, y = 0, V = 0;
+      for (let q = 0; q < n; q++) {
+        const f = Math.min(1, Math.max(0, F[q])), w = f * rc1 / (f * rc1 + (1 - f) * rc2);
+        E += f * (T.data[q] + (1 - w) * T.rgba![4 * q + 1] - 49); y += f * Math.floor(q / sim.nx); V += f;
+      }
+      return { E, y: (y / V + 0.5) * sim.h };
+    };
+    const a = await excess();
+    sim.advance(2, 100_000);
+    const b = await excess();
+    expect(b.y - a.y).toBeGreaterThan(0.02);   // it rose 2 cm or more
+    expect(b.E / a.E).toBeGreaterThan(0.98);   // 0.49 before
+  }, 600_000);
+
   // The small-body test is the body's, not each cell's: when it was per cell (is the body inside a
   // window around this cell?), two drops 6 cells apart had the fit on their near sides and height
   // functions on their far sides, and pushed each other to the walls at 20 mm/s.

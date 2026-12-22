@@ -214,6 +214,84 @@ fn faceFlux(f: vec2i, T0: f32) -> f32 {
 KERNELS.heatAdvectX = heatAdvectKernel('x');
 KERNELS.heatAdvectY = heatAdvectKernel('y');
 
+// Each liquid's heat carried with that liquid (see heatPhaseKernel in the WebGL kernels). The heat
+// state is T (Ts, what everything else reads) and H = (D, Fh, -, -): D = T_wax - T_water in cells
+// holding both, Fh the wax fraction as the heat sweeps see it. variant.stage: 0 in the first sweep
+// (the wax is F0, the step's start), 1 in the second (the wax is Hs.y, after the first sweep).
+const heatPhaseKernel = (axis: Axis): Kernel => {
+  const X = axis === 'x', along = axis, across = X ? 'y' : 'x';
+  const e = X ? 'vec2i(1, 0)' : 'vec2i(0, 1)';
+  return {
+    bindings: [['grid', 'grid'], ['params', 'params'], ['variant', 'variant'], ['Ts', 'read'], ['Hs', 'read4'],
+      ['Tstart', 'read'], ['Hstart', 'read4'], ['F0', 'read'], ['Vel', 'read'], ['Tout', 'write'], ['Hout', 'write4']],
+    src: `
+fn idx(c: vec2i) -> i32 { let q = clamp(c, vec2i(0), vec2i(grid.nx - 1, grid.ny - 1)); return q.x + q.y * grid.nx; }
+fn cellAt(c: vec2i) -> f32 { let o = idx(c); return select(Hs[o].y, F0[o], variant.stage == 0); }
+fn Fnow(c: vec2i) -> f32 { return clamp(cellAt(c), 0.0, 1.0); }
+` + PLIC + `
+fn velAt(f: vec2i) -> f32 { return Vel[${X ? 'f.x + f.y * (grid.nx + 1)' : 'f.x + f.y * grid.nx'}]; }
+fn waxFlux(f: vec2i, u: f32) -> f32 {
+  let courant = abs(u) * params.dt / grid.h;
+  let up = select(f, f - ${e}, u > 0.0);
+  let Fup = cellAt(up);
+  var frac = Fup;
+  if (Fup > 1e-6 && Fup < 1.0 - 1e-6 && courant > 0.0) {
+    let m = interfaceNormal(up);
+    if (any(m != vec2f(0.0))) {
+      let a = lineConstant(abs(m.x), abs(m.y), Fup);
+      var s0 = select(0.0, 1.0 - courant, u > 0.0);
+      if (m.${along} < 0.0) { s0 = 1.0 - s0 - courant; }
+      let m1 = abs(m.${along}) * courant; let m2 = abs(m.${across}); let s = m1 + m2;
+      frac = cutVolume(m1 / s, m2 / s, (a - abs(m.${along}) * s0) / s);
+    }
+  }
+  return sign(u) * courant * frac;
+}
+fn waxShare(F: f32) -> f32 { let a = F * params.heatC.z; return a / (a + (1.0 - F) * params.heatC.w); }
+fn split(T: f32, D: f32, F: f32) -> vec2f { let w = waxShare(F); return vec2f(T + (1.0 - w) * D, T - w * D); }
+fn phasesNow(c: vec2i) -> vec2f { let o = idx(c); return split(Ts[o], Hs[o].x, Fnow(c)); }
+fn vanLeer(du: f32, dd: f32) -> f32 { return select(0.0, 2.0 * du * dd / (du + dd), du * dd > 0.0); }
+fn faceT(f: vec2i, cr: f32) -> vec2f {
+  let pos = cr > 0.0;
+  let u = select(f, f - ${e}, pos); let d = select(f - ${e}, f, pos); let uu = select(f + ${e}, f - 2 * ${e}, pos);
+  let Tu = phasesNow(u); let Td = phasesNow(d); let Tuu = phasesNow(uu);
+  let Fu = Fnow(u); let Fd = Fnow(d); let Fuu = Fnow(uu);
+  let k = 0.5 * (1.0 - abs(cr));
+  let s1 = select(0.0, vanLeer(Tu.x - Tuu.x, Td.x - Tu.x), min(Fu, min(Fd, Fuu)) > 0.01);
+  let s2 = select(0.0, vanLeer(Tu.y - Tuu.y, Td.y - Tu.y), max(Fu, max(Fd, Fuu)) < 0.99);
+  return Tu + k * vec2f(s1, s2);
+}
+fn courant(f: vec2i) -> f32 {
+  if (f.${along} == 0 || f.${along} == grid.n${along}) { return 0.0; }
+  return velAt(f) * params.dt / grid.h;
+}
+` + onGrid(`
+  if (c.x >= nx || c.y >= ny) { return; }
+  let o = c.x + c.y * nx; let r = c + ${e};
+  let Fs0 = F0[o]; let F = Fnow(c);
+  let Tst = split(Tstart[o], Hstart[o].x, clamp(Fs0, 0.0, 1.0)); let Tc = phasesNow(c);
+  let cc = select(0.0, 1.0, Fs0 > 0.5);
+  let crL = courant(c); let crR = courant(r);
+  // wax volume in through the left (lower) face and out through the right (upper) one
+  let phL = select(0.0, waxFlux(c, velAt(c)), crL != 0.0); let phR = select(0.0, waxFlux(r, velAt(r)), crR != 0.0);
+  let fL = select(Tc, faceT(c, crL), crL != 0.0); let fR = select(Tc, faceT(r, crR), crR != 0.0);
+  let du = velAt(r) - velAt(c);
+  var Fn = cellAt(c) + (-(phR - phL) + cc * du * params.dt / h);
+  let n1 = F * (Tc.x - Tst.x) + phL * (fL.x - Tst.x) - phR * (fR.x - Tst.x);
+  let n2 = (1.0 - F) * (Tc.y - Tst.y) + (crL - phL) * (fL.y - Tst.y) - (crR - phR) * (fR.y - Tst.y);
+  let lo = min(min(Tc, Tst), min(fL, fR)); let hi = max(max(Tc, Tst), max(fL, fR));
+  var T1 = clamp(Tst.x + n1 / max(Fn, 1e-6), lo.x, hi.x); var T2 = clamp(Tst.y + n2 / max(1.0 - Fn, 1e-6), lo.y, hi.y);
+  Fn = clamp(Fn, 0.0, 1.0);
+  if (Fn < 1e-6) { T1 = T2; }
+  if (Fn > 1.0 - 1e-6) { T2 = T1; }
+  let w = waxShare(Fn);
+  Tout[o] = T2 + w * (T1 - T2);   // exactly T where T1 = T2
+  Hout[o] = vec4f(T1 - T2, Fn, 0.0, 0.0);`),
+  };
+};
+KERNELS.heatPhaseX = heatPhaseKernel('x');
+KERNELS.heatPhaseY = heatPhaseKernel('y');
+
 const HEAT = `
 fn cellK(F0: f32) -> f32 { let F = clamp(F0, 0.0, 1.0); return F * params.heatC.x + (1.0 - F) * params.heatC.y; }
 fn molten(T: f32) -> f32 { return clamp((T - params.wax.x) / (params.wax.y - params.wax.x), 0.0, 1.0); }
@@ -264,8 +342,9 @@ fn lampFlux(c: vec2i) -> f32 {
   return params.heatA.y * exp(-x * x / (2.0 * sd * sd)) * grid.h;
 }
 `;
+// variant.stage 1: the heat state carries D (Hs.x, written to Hout with the wax fraction); 0: D = 0
 KERNELS.heatDiffuse = {
-  bindings: [['grid', 'grid'], ['params', 'params'], ['Ts', 'read'], ['Fs', 'read'], ['Tout', 'write']],
+  bindings: [['grid', 'grid'], ['params', 'params'], ['variant', 'variant'], ['Ts', 'read'], ['Fs', 'read'], ['Hs', 'read4'], ['Tout', 'write'], ['Hout', 'write4']],
   src: TEMP_AT + CELL_AT + HEAT + onGrid(`
   if (c.x >= nx || c.y >= ny) { return; }
   let o = c.x + c.y * nx;
@@ -279,7 +358,13 @@ KERNELS.heatDiffuse = {
     s += 2.0 * k * kn / (k + kn) * (tAt(n) - T) / (h * h);
   }
   s += (lampFlux(c) - heatLoss(c, T, k)) / h - zoneLoss(c, T, F, params.dt);
-  Tout[o] = addHeat(F, T, params.dt * s);`),
+  // the difference between the two liquids relaxes inside the cell (see heatDiffuse in the WebGL kernels)
+  var D = select(0.0, Hs[o].x, variant.stage == 1);
+  let k1 = params.heatC.x; let k2 = params.heatC.y;
+  if (F < 1e-6 || F > 1.0 - 1e-6) { D = 0.0; }
+  else { D /= 1.0 + params.dt * 2.0 / (h * h * (F / k1 + (1.0 - F) / k2)) * (1.0 / (F * params.heatC.z) + 1.0 / ((1.0 - F) * params.heatC.w)); }
+  Tout[o] = addHeat(F, T, params.dt * s);
+  Hout[o] = vec4f(D, F, 0.0, 0.0);`),
 };
 KERNELS.heatStats = {
   bindings: [['grid', 'grid'], ['params', 'params'], ['Ts', 'read'], ['Fs', 'read'], ['Out', 'write4']],

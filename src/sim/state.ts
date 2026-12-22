@@ -11,6 +11,11 @@ export async function captureState(sim: Solver): Promise<SimState> {
   for (const name of FIELDS) {
     const f = await sim.readField(name);
     fields[name] = f.data.slice(0, f.w * f.h);   // WebGPU buffers carry padding
+    if (name === 'T' && f.rgba) {   // the two liquids' temperatures in cells holding both
+      const D = new Float32Array(f.w * f.h);
+      for (let q = 0; q < D.length; q++) D[q] = f.rgba[4 * q + 1];
+      if (D.some(v => v !== 0)) fields.D = D;
+    }
   }
   if (sim.blobsOn) {   // the wax's colours, one after the other
     const C = await sim.readColours(), n = sim.nx * sim.ny, all = new Float32Array(C.length * n);
@@ -36,6 +41,7 @@ export function serializeState(s: SimState): string {
   const fields: Record<string, string> = {};
   for (const name of FIELDS) fields[name] = toBase64(s.fields[name]);
   if (s.fields.C) fields.C = toBase64(s.fields.C);
+  if (s.fields.D) fields.D = toBase64(s.fields.D);
   return JSON.stringify({ format: 'lava-lamp-state', version: 1, params: s.params, time: s.time, steps: s.steps, fields });
 }
 
@@ -53,6 +59,10 @@ export function parseState(text: string): SimState {
   if (o.fields.C) {   // the wax's colours (blobs), in snapshots from runs with blobs on
     fields.C = fromBase64(o.fields.C);
     if (fields.C.length !== 4 * nx * ny) throw new Error('snapshot field C has the wrong size');
+  }
+  if (o.fields.D) {   // the wax's temperature minus the water's, where they differ
+    fields.D = fromBase64(o.fields.D);
+    if (fields.D.length !== nx * ny) throw new Error('snapshot field D has the wrong size');
   }
   return { params, time: o.time, steps: o.steps, fields };
 }
