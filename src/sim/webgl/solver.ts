@@ -4,19 +4,21 @@
 //   1. Move the interface: geometric VOF with PLIC reconstruction (mixed Youngs-centred normals)
 //      and the Weymouth–Yue conservative direction-split advection. The x/y order alternates.
 //   2. Curvature of the new interface from height functions, for surface tension (balanced-force CSF).
-//   2b. Temperature: carried by the same velocities in the same two sweeps, then conducted
-//      (explicitly) with the bulb's heat flux in at the bottom and losses through walls and cap.
+//   2b. Temperature: carried by the same velocities in the same two sweeps (in cells holding both
+//      liquids, each liquid's heat with that liquid's own volume flux), then conducted (explicitly)
+//      with the bulb's heat flux in at the bottom and losses through walls and cap.
 //   3. Momentum: SSP-RK2 (Heun). Each stage adds advection (3rd-order upwind), viscous stress,
 //      surface tension and body forces, then projects onto divergence-free velocities by solving
 //      the variable-density pressure equation with geometric multigrid. Both stages use the new
 //      interface, which keeps the capillary coupling stable.
 //
 // Fields (MAC grid, see physics.ts): F (wax fraction), U, V (face velocities), P (pressure),
-// K (curvature: x = κ, y = weight, z = 1 if from height functions).
+// K (curvature: x = κ, y = weight, z = 1 if from height functions), T (temperature: r = T, g = D,
+// the wax's minus the water's in cells holding both, b = the wax fraction the heat sweeps see).
 // The WebGPU solver (../webgpu/solver.ts) does exactly the same arithmetic.
 
 import {
-  DEFAULTS, DIRECT_SOLVE_CELLS, gridLayout, multigridLevels, sorOmega, reductionChain,
+  DEFAULTS, DIRECT_SOLVE_CELLS, SMALL_BODY, gridLayout, multigridLevels, sorOmega, reductionChain,
   stableTimeStep, advanceBy, bodyForcing, initialVolumeFraction, lampPeakFlux, initialTemperature, referenceDensity, thermalProperties, coolZoneLoss, heatZoneFraction,
   type SimParams, type LevelSize,
 } from '../physics';
@@ -58,6 +60,8 @@ export class WebGLSim implements Solver {
   V: Texture[] = [];
   P: Texture[] = [];   // pressure, ping-pong
   K!: Texture; Kraw!: Texture;
+  /** the bodies, for the small-body curvature (bodiesInit in shaders.ts; ping-pong) */
+  R: Texture[] = [];
   /** blobs: the wax's colours C[k] (each current, after the first and after the second sweep), and
    *  the sum of their surface tensions on the faces (ping-pong) */
   C: Texture[][] = [];
@@ -99,7 +103,7 @@ export class WebGLSim implements Solver {
     const three = (w: number, hh: number) => [tex(w, hh), tex(w, hh), tex(w, hh)];
 
     this.F = three(nx, ny);
-    this.T = three(nx, ny);
+    this.T = [tex(nx, ny, 'RGBA'), tex(nx, ny, 'RGBA'), tex(nx, ny, 'RGBA')];   // (T, D, Fh): see heatPhase in shaders.ts
     this.U = three(nx + 1, ny);
     this.V = three(nx, ny + 1);
     this.flux = { x: tex(nx + 1, ny), y: tex(nx, ny + 1) };
@@ -110,6 +114,7 @@ export class WebGLSim implements Solver {
     this.inclusions = new InclusionRemover(nx, ny);
     this.K = tex(nx, ny, 'RGBA');
     this.Kraw = tex(nx, ny, 'RGBA');
+    this.R = [tex(nx, ny, 'RGBA'), tex(nx, ny, 'RGBA')];
     this.P = [tex(nx, ny), tex(nx, ny)];
     this.levels = multigridLevels(nx, ny, h).map(L => ({
       ...L, phi: [tex(L.w, L.h), tex(L.w, L.h)], rhs: tex(L.w, L.h), bx: tex(L.w + 1, L.h), by: tex(L.w, L.h + 1),
@@ -122,7 +127,8 @@ export class WebGLSim implements Solver {
     k.upload(this.F[0], F0);
     k.upload(this.C[0][0], F0); this.coloursLive = true;
     this.V0 = F0.reduce((a, b) => a + b, 0);
-    k.upload(this.T[0], initialTemperature(p, F0, nx, ny, h));
+    const D0 = new Float32Array(nx * ny);
+    this.uploadT(initialTemperature(p, F0, nx, ny, h, D0), D0);
     this.generation++;
     this.time = 0; this.steps = 0; this.dtLast = 0;
     this.umax = 0; this.prevUmax = 0; this.volume0 = undefined;
@@ -132,7 +138,7 @@ export class WebGLSim implements Solver {
   loadState(s: SimState): void {
     this.reset(s.params);
     const f = s.fields, k = this.k;
-    k.upload(this.F[0], f.F); k.upload(this.T[0], f.T);
+    k.upload(this.F[0], f.F); this.uploadT(f.T, f.D);
     this.setColours(f.C ? Array.from({ length: BLOB_COLOURS }, (_, c) => f.C!.subarray(c * f.F.length, (c + 1) * f.F.length)) : null, f.F); k.upload(this.U[0], f.U); k.upload(this.V[0], f.V); k.upload(this.P[0], f.P);
     this.V0 = f.F.reduce((a, b) => a + b, 0);
     this.time = s.time; this.steps = s.steps;
@@ -140,10 +146,17 @@ export class WebGLSim implements Solver {
     this.computeStats();
   }
 
+  /** Set the temperature: both liquids of a cell at T, unless D gives their difference (T_wax - T_water). */
+  private uploadT(T: Float32Array, D?: Float32Array): void {
+    const n = this.nx * this.ny, rgba = new Float32Array(4 * n);
+    for (let q = 0; q < n; q++) { rgba[4 * q] = T[q]; rgba[4 * q + 1] = D ? D[q] : 0; }
+    this.k.upload(this.T[0], rgba);
+  }
+
   private freeTextures(): void {
     const all = [...this.F, ...this.T, ...this.U, ...this.V, ...this.P, ...this.reduction, ...this.heatReduction,
       ...this.levels.flatMap(L => [...L.phi, L.rhs, L.bx, L.by])];
-    if (this.K) all.push(this.K, this.Kraw, this.flux.x, this.flux.y, ...this.C.flat(), ...this.Ten);
+    if (this.K) all.push(this.K, this.Kraw, ...this.R, this.flux.x, this.flux.y, ...this.C.flat(), ...this.Ten);
     for (const t of all) this.k.deleteTexture(t);
   }
 
@@ -176,14 +189,14 @@ export class WebGLSim implements Solver {
   labelBlobs(elapsed: number): BlobCounts {
     const blobs = this.blobsOn && this.coloursLive, min = this.p.freezeF ? 0 : this.p.minBubble;
     if (!blobs && !(min > 0)) return this.blobs.counts;
-    const C = blobs ? this.readColours() : [this.readField('F').data], T = this.readField('T').data;
+    const C = blobs ? this.readColours() : [this.readField('F').data], Tf = this.readField('T'), T = Tf.data;
     const removed = this.inclusions.update(C, T, min);
     const sorted = blobs && this.blobs.update(C, T, this.p, elapsed, this.umax * this.p.blobEvery / this.h);
     if (removed || sorted) {
       const F = blobs ? totalWax(C, this.nx * this.ny) : C[0];
       if (blobs) this.setColours(C, F);
       this.k.upload(this.F[0], F);
-      if (removed) this.k.upload(this.T[0], T);
+      if (removed) this.uploadT(T, Tf.rgba!.filter((_, i) => i % 4 === 1));
     }
     return Object.assign(this.blobs.counts, this.inclusions.counts);
   }
@@ -214,7 +227,7 @@ export class WebGLSim implements Solver {
   // ---------- one time step ----------
 
   step(dt: number): void {
-    const k = this.k, N = this.gridSize, h = this.h, [U0, U1, U2] = this.U, [V0, V1, V2] = this.V;
+    const [U0, U1, U2] = this.U, [V0, V1, V2] = this.V;
     const yFirst = this.steps % 2 === 1, blobs = this.blobsOn;
     if (!blobs) this.coloursLive = false;
     else if (!this.coloursLive) this.setColours(null, this.readField('F').data);
@@ -223,8 +236,7 @@ export class WebGLSim implements Solver {
 
     if (blobs) this.colourTension(Fnew);
     else {
-      k.run('curvature', this.Kraw, { N, h, tF: Fnew, tFt: Fnew, wetting: this.p.wetting, bottomWet: this.p.bottomWetting ?? 0 });
-      k.run('curvatureFill', this.K, { N, h, tK: this.Kraw });
+      this.curvature(Fnew, Fnew);
     }
     this.densityCoefficients(Fnew, dt);
 
@@ -276,14 +288,22 @@ export class WebGLSim implements Solver {
     return out;
   }
 
+  /** Curvature of the wax F (one colour, Ft all of them) into K: find its bodies, then the curvature. */
+  private curvature(F: Texture, Ft: Texture): void {
+    const k = this.k, N = this.gridSize, h = this.h, R = this.R;
+    k.run('bodiesInit', R[0], { N, h, tF: F, tFt: Ft });
+    for (let s = 0; s < SMALL_BODY; s++) { k.run('bodiesStep', R[1], { N, h, tR: R[0] }); R.reverse(); }
+    k.run('curvature', this.Kraw, { N, h, tF: F, tR: R[0], wetting: this.p.wetting, bottomWet: this.p.bottomWetting ?? 0 });
+    k.run('curvatureFill', this.K, { N, h, tK: this.Kraw, tF: F, tR: R[0] });
+  }
+
   /** Curvature of each colour in use and the sum of their surface tensions on the faces, into Ten[0]. */
   private colourTension(Ftotal: Texture): void {
     const k = this.k, N = this.gridSize, h = this.h, p = this.p;
     let first = true;
     this.C.forEach((Ck, c) => {
       if (!this.blobs.active[c]) return;
-      k.run('curvature', this.Kraw, { N, h, tF: Ck[0], tFt: Ftotal, wetting: p.wetting, bottomWet: p.bottomWetting ?? 0 });
-      k.run('curvatureFill', this.K, { N, h, tK: this.Kraw });
+      this.curvature(Ck[0], Ftotal);
       k.run('tension', this.Ten[1], { N, h, tC: Ck[0], tK: this.K, tT: this.T[0], tTen: this.Ten[0], accumulate: first ? 0 : 1,
         sigma: p.sigma, sigSlope: p.sigmaSlope, Tmu: p.Tmu });
       this.Ten.reverse();
@@ -292,13 +312,20 @@ export class WebGLSim implements Solver {
     if (first) k.clear(this.Ten[0]);
   }
 
-  /** Carry T with the flow (two sweeps T[0] → T[1] → T[2]), then conduct into T[1] and make it current. */
+  /**
+   * Carry the heat with the flow (two sweeps T[0] → T[1] → T[2]), then conduct into T[1] and make
+   * it current. With the wax moving, each liquid's heat goes with that liquid (heatPhase); with the
+   * wax frozen, T moves as one field (heatAdvect).
+   */
   private heatStep(dt: number, yFirst: boolean, Fnew: Texture): void {
     const k = this.k, N = this.gridSize, h = this.h, [T0, T1, T2] = this.T;
-    let src = T0, dst = T1;
+    const phases = !this.p.freezeF, th = thermalProperties(this.p);
+    let src = T0, dst = T1, first = 1;
     for (const axis of yFirst ? ['y', 'x'] as const : ['x', 'y'] as const) {
-      k.run('heatAdvect' + axis.toUpperCase(), dst, { N, h, tT: src, tTstart: T0, tVel: axis === 'x' ? this.U[0] : this.V[0], dt });
-      src = dst; dst = T2;
+      const A = axis.toUpperCase(), tVel = axis === 'x' ? this.U[0] : this.V[0];
+      if (phases) k.run('heatPhase' + A, dst, { N, h, tT: src, tTstart: T0, tF: this.F[0], tVel, dt, rc1: th.rc1, rc2: th.rc2, first });
+      else k.run('heatAdvect' + A, dst, { N, h, tT: src, tTstart: T0, tVel, dt });
+      src = dst; dst = T2; first = 0;
     }
     k.run('heatDiffuse', T1, { N, h, tT: T2, tF: Fnew, dt, ...this.heatUniforms });
     this.T = [T1, T0, T2];
@@ -477,8 +504,7 @@ export class WebGLSim implements Solver {
     try {
       const vof = time(() => this.advectInterface(dt, false));
       const curvature = time(() => {
-        k.run('curvature', this.Kraw, { N, h, tF: this.F[0], tFt: this.F[0], wetting: this.p.wetting, bottomWet: this.p.bottomWetting ?? 0 });
-        k.run('curvatureFill', this.K, { N, h, tK: this.Kraw });
+        this.curvature(this.F[0], this.F[0]);
       });
       const coefficients = time(() => this.densityCoefficients(this.F[0], dt));
       const momentum = time(() => this.momentum({ U: this.U[0], V: this.V[0], Ubase: this.U[0], Vbase: this.V[0], F: this.F[0], wOld: 0, wNew: 1, dt, t: this.time, Uout: this.U[1], Vout: this.V[1] }));

@@ -1,7 +1,7 @@
 // Sub-grid inclusions (inclusions.ts): a pocket of liquid a couple of cells across inside a pool
 // at rest is filled with wax at the next round of the bookkeeping, the volume kept, and the pool
 // stays at rest; left in place, the pocket stirs the pool. A pocket just above the size is kept,
-// and stays still with the small-body curvature (SMALL_BODY).
+// and stays still with the small-body curvature (SMALL_BODY, SMALL_FIT).
 import { describe, expect, it } from 'vitest';
 import { DEFAULTS, captureState, crossoverTemperature, type SimParams } from '../../src/sim';
 import { engines, field } from './engines';
@@ -37,7 +37,7 @@ describe.each(engines)('$name', ({ make, available }) => {
     });
   }
 
-  it.skipIf(!available)('keeps a pocket just above the size still, with the curvature of its circle', async () => {
+  it.skipIf(!available)('keeps a pocket just above the size still, with the fitted curvature', async () => {
     // a pocket of radius 2 cells (12.6 cells of volume) in a pool of equal density: no buoyancy, only tension
     const sim = await make({ ...pool, nx: 48, rho2: 998, initLevel: 0.8, filmDrainage: 0 });
     const s = await captureState(sim), nx = sim.nx, cx = 24.3, cy = 16.7, R = 2;
@@ -49,8 +49,12 @@ describe.each(engines)('$name', ({ make, available }) => {
     sim.loadState(s);
     const v0 = sum(await field(sim, 'F'));
     expect((await sim.labelBlobs(sim.p.blobEvery)).bubbles).toBe(0);     // kept
-    for (let k = 0; k < 200; k++) sim.step(0.005);
-    expect((await sim.computeStats()).umax).toBeLessThan(2e-6);
+    // The fitted curvature (SMALL_FIT) settles the pocket into its own round shape within about two
+    // seconds, then leaves a steady circulation of under 1e-5 m/s (0.01 mm/s) around it: the price of
+    // a curvature that can pull a deformed body back to round. (The circle of the same area held it
+    // to float rounding, 2e-6, but let rising drops flatten into sheets.)
+    for (let k = 0; k < 600; k++) sim.step(0.005);
+    expect((await sim.computeStats()).umax).toBeLessThan(2e-5);
     expect(Math.abs(sum(await field(sim, 'F')) - v0) / v0).toBeLessThan(1e-5);
   });
 
@@ -67,9 +71,13 @@ describe.each(engines)('$name', ({ make, available }) => {
       if (s.fields.C) s.fields.C[q] -= c / 64;
     }
     sim.loadState(s);
-    for (let k = 0; k < 10; k++) { sim.advance(0.1, 100_000); await sim.labelBlobs(0.1); }
+    for (let k = 0; k < 20; k++) { sim.advance(0.1, 100_000); await sim.labelBlobs(0.1); }
     // the drop itself, nearly filling this small box, keeps a slow flow of about 0.03 mm/s; the
-    // bubble must add no more (rising in a lamp, it stirred at up to 2 mm/s before SMALL_BODY 10)
+    // bubble must add no more (rising in a lamp, it stirred at up to 2 mm/s before SMALL_BODY 10).
+    // With the fitted curvature (SMALL_FIT) the bubble first settles into its own round shape, a
+    // tenth of a cell off where it was drawn, at up to 0.4 mm/s in the first half second; in the
+    // viscous wax that has died down to 0.03 mm/s by 2 s (1e-4 m/s at 1 s) and keeps falling.
+    
     expect((await sim.computeStats()).umax).toBeLessThan(5e-5);
   });
 

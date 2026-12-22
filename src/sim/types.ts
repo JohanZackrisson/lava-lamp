@@ -34,6 +34,7 @@ export interface RenderView {
 }
 
 export type FieldName = 'F' | 'U' | 'V' | 'P' | 'K' | 'T';
+/** rgba: all four channels where a field has them (K; T: T, D = T_wax - T_water, -, -) */
 export interface Field { data: Float32Array; w: number; h: number; rgba: Float32Array | null }
 
 export interface PhaseTiming { ms: number; passes: number }
@@ -50,8 +51,9 @@ export interface ProfileResult {
 export type StateField = 'F' | 'T' | 'U' | 'V' | 'P';
 export interface SimState {
   params: SimParams; time: number; steps: number;
-  /** C: the wax's colours (blobs.ts), one after the other, if blobs were on */
-  fields: Record<StateField, Float32Array<ArrayBuffer>> & { C?: Float32Array<ArrayBuffer> };
+  /** C: the wax's colours (blobs.ts), one after the other, if blobs were on; D: in cells holding
+   *  both liquids, the wax's temperature minus the water's (missing: 0) */
+  fields: Record<StateField, Float32Array<ArrayBuffer>> & { C?: Float32Array<ArrayBuffer>; D?: Float32Array<ArrayBuffer> };
 }
 
 export interface Solver {

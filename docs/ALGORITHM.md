@@ -55,6 +55,18 @@ Temperature is carried with the flow by the same kind of sweeps, using a limited
 neither overshoots nor makes new extremes. It is then conducted, each cell with the conductivity
 of its own mix of wax and liquid.
 
+- **Two temperatures in mixed cells:** a cell that holds both liquids keeps a temperature for
+  each: `T`, their mix (what everything else reads), and `D` = T_wax − T_water. In each sweep the
+  wax's heat moves with the same volume of wax as the interface (the PLIC flux), and the
+  water's with the rest of the face's volume. So a drop a few cells across takes its heat along
+  as it moves. With one temperature per cell, its rim cells averaged the drop's heat with the
+  liquid's, and the liquid carried it off: a 2 mm drop lost half its extra heat in 2 s that way,
+  even with conduction off.
+- **Between the two:** conduction between cells uses the mixed `T` and warms both liquids of a
+  cell alike. Then, inside the cell, `D` relaxes through the interface, taken as one cell long,
+  with the liquids' centres F·h/2 and (1−F)·h/2 from it. A thin sliver of one liquid takes the
+  other's temperature almost at once.
+
 - **Bulb:** heat goes into the bottom tenth of the lamp through its volume, about half the bulb's
   power.
 - **Glass:** the side glass loses `hWall·(T − Troom)` above the base.
@@ -78,6 +90,13 @@ The interfacial tension pulls on the surface in proportion to its curvature.
   surface's height to sub-cell accuracy. The curvature is the second derivative of those heights.
 - **Steep surfaces:** where the surface is steep the columns run sideways instead.
 - **Fallback:** where no clean column exists, the curvature is filled in from the neighbours.
+- **Small bodies:** a drop or pocket up to 10 cells across, with no wax of another colour
+  touching it, is too small for height functions. Its curvature comes from a circle fitted
+  through the middles of its own interface segments within 5 cells. The part of that curvature
+  that would push the body as a whole is taken out. Which bodies count as small is decided per
+  body: each cell first finds the extent of the wax (or liquid) connected to it, so every cell of
+  a body decides alike. When this was decided per cell, two small blobs 5–10 cells apart pushed
+  each other away (the preset "Test: two small drops side by side" shows that case).
 
 The force is applied as balanced-force CSF (continuum surface force). It enters the momentum
 equation exactly the way the pressure gradient does, so a drop at rest stays nearly at rest:

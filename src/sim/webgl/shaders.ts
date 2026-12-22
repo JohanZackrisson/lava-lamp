@@ -1,7 +1,7 @@
 // GLSL fragment shaders of the WebGL2 solver. Each one computes one output texture
 // (one value per pixel = per grid cell or face). See solver.ts for the order they run in.
 
-import { DIRECT_SOLVE_CELLS, SMALL_BODY } from '../physics';
+import { DIRECT_SOLVE_CELLS, SMALL_BODY, SMALL_FIT, SMALL_FIT_SIGMA } from '../physics';
 
 type Axis = 'x' | 'y';
 
@@ -71,22 +71,20 @@ vec2 interfaceNormal(sampler2D t, ivec2 c){
 // Wax volume (in cell units) carried through each face during one directional sweep:
 // the part of the upwind cell's PLIC polygon that lies within distance |u|·dt of the face.
 // Written for the x direction; the y version swaps the roles of the axes.
-const fluxKernel = (axis: Axis) => {
+// The same, as a function of the face f (below / left of cell f) and its velocity u, reading the
+// wax fraction with F(c) and its normal with normal(c): shared by fluxKernel and heatPhaseKernel.
+const waxFlux = (axis: Axis, F: string, normal: string) => {
   const X = axis === 'x';
   const e = X ? 'ivec2(1,0)' : 'ivec2(0,1)';
   const along = X ? 'x' : 'y', across = X ? 'y' : 'x';
-  return HEADER + PLIC + `
-uniform sampler2D tF, tVel; uniform float dt;
-void main(){
-  ivec2 c = ivec2(gl_FragCoord.xy);
-  if (c.${along}==0 || c.${along}==N.${along}) { o = vec4(0); return; }   // walls
-  float u = texelFetch(tVel,c,0).r;
+  return `
+float waxFlux(ivec2 f, float u){
   float courant = abs(u)*dt/h;
-  ivec2 up = u > 0.0 ? c - ${e} : c;                         // upwind cell
-  float Fup = texelFetch(tF,up,0).r;
+  ivec2 up = u > 0.0 ? f - ${e} : f;                         // upwind cell
+  float Fup = ${F}(up);
   float frac = Fup;                                           // full or empty cell: no geometry needed
   if (Fup > 1e-6 && Fup < 1.0-1e-6 && courant > 0.0) {
-    vec2 m = interfaceNormal(tF,up);
+    vec2 m = ${normal}(up);
     if (m != vec2(0.0)) {
       float a = lineConstant(abs(m.x),abs(m.y),Fup);
       float s0 = u > 0.0 ? 1.0 - courant : 0.0;              // start of the outgoing strip
@@ -95,7 +93,20 @@ void main(){
       frac = cutVolume(m1/s, m2/s, (a - abs(m.${along})*s0)/s);
     }
   }
-  o = vec4(sign(u)*courant*frac, 0, 0, 0);
+  return sign(u)*courant*frac;
+}`;
+};
+const fluxKernel = (axis: Axis) => {
+  const along = axis === 'x' ? 'x' : 'y';
+  return HEADER + PLIC + `
+uniform sampler2D tF, tVel; uniform float dt;
+float Fraw(ivec2 c){ return texelFetch(tF,c,0).r; }
+vec2 normalF(ivec2 c){ return interfaceNormal(tF,c); }
+` + waxFlux(axis, 'Fraw', 'normalF') + `
+void main(){
+  ivec2 c = ivec2(gl_FragCoord.xy);
+  if (c.${along}==0 || c.${along}==N.${along}) { o = vec4(0); return; }   // walls
+  o = vec4(waxFlux(c, texelFetch(tVel,c,0).r), 0, 0, 0);
 }`;
 };
 
@@ -141,6 +152,68 @@ void main(){
   ivec2 c = ivec2(gl_FragCoord.xy);
   float T0 = texelFetch(tTstart,c,0).r;
   o = vec4(texelFetch(tT,c,0).r + (faceFlux(c,T0) - faceFlux(c+${e},T0)),0,0,0);
+}`;
+};
+
+// With the wax moving (the usual case), the heat of each liquid is carried separately, so a warm
+// drop takes its heat along instead of smearing it over the cells around it. The heat state is
+// (T, D, Fh): T the cell's temperature (the heat-capacity weighted mean of the two liquids, what
+// everything else reads), D = T_wax - T_water inside cells that hold both, and Fh the wax fraction
+// as the heat sweeps see it. Each liquid's temperature-volume moves with that liquid's own volume
+// flux through the face: the wax with the geometric VOF flux Φ (tPhi, the sum over all colours),
+// the water with the rest of the face's volume, cr - Φ, each at a van Leer face value of its own
+// temperature. The dilation term goes to the liquid that gets it in the VOF update (the wax where
+// F > 1/2 at the start of the step). The update is written relative to the start values, like
+// heatAdvect, so a uniform temperature stays exactly uniform.
+const heatPhaseKernel = (axis: Axis) => {
+  const e = axis === 'x' ? 'ivec2(1,0)' : 'ivec2(0,1)', along = axis;
+  return HEADER + `
+uniform sampler2D tT, tTstart, tF, tVel; uniform float dt, rc1, rc2; uniform int first;
+// tT: (T, D, Fh) before this sweep; tTstart, tF: the heat state and the wax at the start of the step
+ivec2 inGrid(ivec2 c){ return clamp(c, ivec2(0), N-1); }
+float Fraw(ivec2 c){ c = inGrid(c); return first == 1 ? texelFetch(tF,c,0).r : texelFetch(tT,c,0).b; }
+float Fnow(ivec2 c){ return clamp(Fraw(c), 0.0, 1.0); }
+` + PLIC.replace('vec2 interfaceNormal(sampler2D t, ivec2 c)', 'vec2 normalNow(ivec2 c)').replace(/cellAt\(t, /g, 'Fraw(')
+  + waxFlux(axis, 'Fraw', 'normalNow') + `
+float waxShare(float F){ float a = F*rc1; return a/(a + (1.0-F)*rc2); }   // the wax's share of the heat capacity
+// (T_wax, T_water) of a cell; where a liquid is absent its temperature is the cell's (D = 0 there)
+vec2 split(vec4 s, float F){ float w = waxShare(F); return vec2(s.r + (1.0-w)*s.g, s.r - w*s.g); }
+vec2 phasesNow(ivec2 c){ c = inGrid(c); return split(texelFetch(tT,c,0), Fnow(c)); }
+float vanLeer(float du, float dd){ return du*dd > 0.0 ? 2.0*du*dd/(du+dd) : 0.0; }
+// face values (wax, water) through the face below / left of cell f. A liquid's slope is used only
+// where all three cells of the stencil hold some of it: elsewhere its upwind value alone.
+vec2 faceT(ivec2 f, float cr){
+  bool pos = cr > 0.0;
+  ivec2 u = pos ? f-${e} : f, d = pos ? f : f-${e}, uu = pos ? f-2*${e} : f+${e};
+  vec2 Tu = phasesNow(u), Td = phasesNow(d), Tuu = phasesNow(uu);
+  float Fu = Fnow(u), Fd = Fnow(d), Fuu = Fnow(uu);
+  float k = 0.5*(1.0-abs(cr));
+  float s1 = min(Fu, min(Fd, Fuu)) > 0.01 ? vanLeer(Tu.x - Tuu.x, Td.x - Tu.x) : 0.0;
+  float s2 = max(Fu, max(Fd, Fuu)) < 0.99 ? vanLeer(Tu.y - Tuu.y, Td.y - Tu.y) : 0.0;
+  return Tu + k*vec2(s1, s2);
+}
+float courant(ivec2 f){ return (f.${along}==0 || f.${along}==N.${along}) ? 0.0 : texelFetch(tVel,f,0).r*dt/h; }
+void main(){
+  ivec2 c = ivec2(gl_FragCoord.xy), r = c + ${e};
+  float F0 = texelFetch(tF,c,0).r, F = Fnow(c);
+  vec2 Ts = split(texelFetch(tTstart,c,0), clamp(F0, 0.0, 1.0)), Tc = phasesNow(c);
+  float cc = F0 > 0.5 ? 1.0 : 0.0;
+  float crL = courant(c), crR = courant(r);
+  // wax volume in through the left (lower) face and out through the right (upper) one
+  float phL = crL != 0.0 ? waxFlux(c, texelFetch(tVel,c,0).r) : 0.0, phR = crR != 0.0 ? waxFlux(r, texelFetch(tVel,r,0).r) : 0.0;
+  vec2 fL = crL != 0.0 ? faceT(c, crL) : Tc, fR = crR != 0.0 ? faceT(r, crR) : Tc;
+  float du = texelFetch(tVel,r,0).r - texelFetch(tVel,c,0).r;
+  float Fn = Fraw(c) + (-(phR - phL) + cc*du*dt/h);
+  float n1 = F*(Tc.x - Ts.x) + phL*(fL.x - Ts.x) - phR*(fR.x - Ts.x);
+  float n2 = (1.0-F)*(Tc.y - Ts.y) + (crL-phL)*(fL.y - Ts.y) - (crR-phR)*(fR.y - Ts.y);
+  // no new extremes: a liquid nearly gone from the cell can otherwise divide by a tiny volume
+  vec2 lo = min(min(Tc, Ts), min(fL, fR)), hi = max(max(Tc, Ts), max(fL, fR));
+  float T1 = clamp(Ts.x + n1/max(Fn, 1e-6), lo.x, hi.x), T2 = clamp(Ts.y + n2/max(1.0-Fn, 1e-6), lo.y, hi.y);
+  Fn = clamp(Fn, 0.0, 1.0);
+  if (Fn < 1e-6) T1 = T2;
+  if (Fn > 1.0-1e-6) T2 = T1;
+  float w = waxShare(Fn);
+  o = vec4(T2 + w*(T1 - T2), T1 - T2, Fn, 0);   // exactly T where T1 = T2
 }`;
 };
 
@@ -205,9 +278,22 @@ float lampFlux(ivec2 c){
 }
 `;
 
+// packed cell ranges of the bodies (bodiesInit)
+const BODIES = `
+#ifndef SMALL
+#define SMALL ${SMALL_BODY}
+#endif
+#define LARGE 4095.0
+vec2 unpack(float v){ float lo = floor(v/4096.0); return vec2(lo, v - lo*4096.0); }
+float pack(vec2 r){ return r.x*4096.0 + r.y; }
+bool smallBody(vec2 r){ return r.x >= 0.0 && r.x != LARGE; }   // a member of a body under SMALL cells across
+`;
+
 export const SHADERS: Record<string, string> = {
   heatAdvectX: heatAdvectKernel('x'),
   heatAdvectY: heatAdvectKernel('y'),
+  heatPhaseX: heatPhaseKernel('x'),
+  heatPhaseY: heatPhaseKernel('y'),
 
   // Explicit conduction with the heat sources and losses:
   //   (H(T_new) - H(T))/dt = Σ_faces k_f (T_nb - T)/h² + (lamp - loss)/h
@@ -229,7 +315,13 @@ void main(){
     s += 2.0*k*kn/(k+kn)*(cellAt(tT,n) - T)/(h*h);
   }
   s += (lampFlux(c) - heatLoss(c,T,k))/h - zoneLoss(c,T,F,dt);
-  o = vec4(addHeat(F, T, dt*s),0,0,0);
+  // Both liquids of a cell warm by the same amount; then the difference D between them relaxes
+  // through the interface inside the cell (length ~h, the liquids' centres F·h/2 and (1-F)·h/2
+  // from it), implicitly, keeping T: a sliver of one liquid takes the other's temperature at once.
+  float D = texelFetch(tT,c,0).g;
+  if (F < 1e-6 || F > 1.0-1e-6) D = 0.0;
+  else D /= 1.0 + dt*2.0/(h*h*(F/k1 + (1.0-F)/k2))*(1.0/(F*rc1) + 1.0/((1.0-F)*rc2));
+  o = vec4(addHeat(F, T, dt*s), D, F, 0);
 }`,
 
   // Per cell: (heat stored above room temperature (J/m), heat lost through its walls (W/m), T, -T),
@@ -250,10 +342,49 @@ void main(){
   // Curvature from height functions: sum F over a 7-cell column (or row) for three neighbouring
   // columns and differentiate. Where the column does not span the interface cleanly, fall back to
   // the divergence of normals at the cell corners (flagged by K.z = 0 and replaced in curvatureFill).
-  curvature: HEADER + `
-#define SMALL ${SMALL_BODY}
+  // Bodies, for the small-body curvature. Each cell gets the extent of the body it belongs to: the
+  // x and y range (each packed as lo·4096 + hi) of the cells connected to it through wax (F > 0.01;
+  // channels x, y) and through liquid (F < 0.99; z, w), -1 where it is not of that kind. Grown over
+  // the 3×3 neighbours in SMALL rounds (bodiesStep), which covers every body up to SMALL cells
+  // across, so all cells of such a body end with the same ranges: the ranges name the body, and
+  // every cell of it decides the same way whether it is small. A range wider than SMALL becomes
+  // (0, 4095), "large", and so does every body that touches wax of another colour (bodiesInit).
+  bodiesInit: HEADER + BODIES + `
+uniform sampler2D tF, tFt;
+void main(){
+  ivec2 c = ivec2(gl_FragCoord.xy);
+  float f = texelFetch(tF,c,0).r, other = 0.0;
+  for (int dy=-1; dy<=1; dy++) for (int dx=-1; dx<=1; dx++){
+    ivec2 q = c+ivec2(dx,dy);
+    if (all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, N))) other = max(other, texelFetch(tFt,q,0).r - texelFetch(tF,q,0).r);
+  }
+  vec2 r = other > 0.02 ? vec2(LARGE) : vec2(pack(vec2(c.x,c.x)), pack(vec2(c.y,c.y)));
+  o = vec4(f > 0.01 ? r : vec2(-1.0), f < 0.99 ? r : vec2(-1.0));
+}`,
+  bodiesStep: HEADER + BODIES + `
+uniform sampler2D tR;
+vec2 grow(vec2 a, vec2 b){                                       // the union of two packed ranges
+  vec2 x = unpack(a.x), y = unpack(a.y), u = unpack(b.x), v = unpack(b.y);
+  x = vec2(min(x.x,u.x), max(x.y,u.y)); y = vec2(min(y.x,v.x), max(y.y,v.y));
+  return x.y - x.x >= float(SMALL) || y.y - y.x >= float(SMALL) ? vec2(LARGE) : vec2(pack(x), pack(y));
+}
+void main(){
+  ivec2 c = ivec2(gl_FragCoord.xy);
+  vec4 r = texelFetch(tR,c,0);
+  for (int dy=-1; dy<=1; dy++) for (int dx=-1; dx<=1; dx++){
+    ivec2 q = c+ivec2(dx,dy);
+    if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, N))) continue;
+    vec4 n = texelFetch(tR,q,0);
+    if (r.x >= 0.0 && n.x >= 0.0) r.xy = grow(r.xy, n.xy);
+    if (r.z >= 0.0 && n.z >= 0.0) r.zw = grow(r.zw, n.zw);
+  }
+  o = r;
+}`,
+
+  curvature: HEADER + PLIC + BODIES + `
+#define FIT ${SMALL_FIT}
 uniform sampler2D tF;
-uniform sampler2D tFt;   // the total wax fraction (all colours; tF itself without blobs)
+uniform sampler2D tR;    // the bodies (bodiesInit)
 uniform float wetting, bottomWet;
 // Cells beyond the walls hold liquid in proportion to the wetting (0: a copy of the cell inside,
 // so the surface meets the wall at 90°; 1: all liquid, so it meets the wall at 180° and wax is
@@ -265,39 +396,107 @@ float Fc(ivec2 c){
   bool inside = all(greaterThanEqual(c, ivec2(0))) && all(lessThan(c, N));
   return inside ? f : ghost(c, f);
 }
-float Ftot(ivec2 c){
-  float f = clamp(cellAt(tFt,c),0.0,1.0);
-  bool inside = all(greaterThanEqual(c, ivec2(0))) && all(lessThan(c, N));
-  return inside ? f : ghost(c, f);
+// The middle of cell q's PLIC segment (cell units, relative to the centre of cell c) and its length.
+// Cells outside the grid have none, and the normals read the field clamped at the walls (not the
+// wetting ghosts): far simpler code, which the WebGPU engine needs (with Fc there, SwiftShader took
+// minutes to compile the kernel), and the fit is for bodies away from the walls anyway.
+bool segment(ivec2 q, ivec2 c, out vec2 p, out float len){
+  float f = cellAt(tF,q);
+  if (f <= 1e-3 || f >= 1.0-1e-3 || any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, N))) return false;
+  float gx = (cellAt(tF,q+ivec2(1,1))+2.0*cellAt(tF,q+ivec2(1,0))+cellAt(tF,q+ivec2(1,-1))) - (cellAt(tF,q+ivec2(-1,1))+2.0*cellAt(tF,q+ivec2(-1,0))+cellAt(tF,q+ivec2(-1,-1)));
+  float gy = (cellAt(tF,q+ivec2(1,1))+2.0*cellAt(tF,q+ivec2(0,1))+cellAt(tF,q+ivec2(-1,1))) - (cellAt(tF,q+ivec2(1,-1))+2.0*cellAt(tF,q+ivec2(0,-1))+cellAt(tF,q+ivec2(-1,-1)));
+  vec2 m = -vec2(gx,gy); float s = abs(m.x)+abs(m.y);
+  if (s < 1e-9) return false;
+  m /= s;
+  float m1 = abs(m.x), m2 = abs(m.y), a = lineConstant(m1,m2,f);
+  vec2 r;
+  if (m1 < 1e-6) { r = vec2(0.5, a/m2); len = 1.0; }
+  else if (m2 < 1e-6) { r = vec2(a/m1, 0.5); len = 1.0; }
+  else {
+    float x0 = max(0.0,(a-m2)/m1), x1 = min(1.0,a/m1), xm = 0.5*(x0+x1);
+    r = vec2(xm, (a-m1*xm)/m2); len = (x1-x0)*sqrt(1.0+m1*m1/(m2*m2));
+  }
+  p = vec2(m.x < 0.0 ? 1.0-r.x : r.x, m.y < 0.0 ? 1.0-r.y : r.y) + vec2(q-c) - 0.5;
+  return true;
+}
+// Curvature at cell c of a small body: a circle fitted (least squares, Kasa) to the middles of the
+// PLIC segments within FIT cells, weighted by their length and a Gaussian of their distance, so it
+// follows the body's own shape (a flattened drop gets more curvature at its ends and is pulled
+// back to round). m: the interface normal at c (wax to liquid). Returns 0 if no circle fits.
+float fittedCurvature(ivec2 c, vec2 m, vec4 body, bool wax){
+  float S1=0.0, Sx=0.0, Sy=0.0, Sxx=0.0, Sxy=0.0, Syy=0.0, Sz=0.0, Sxz=0.0, Syz=0.0;
+  int n = 0;
+  for (int dy=-FIT; dy<=FIT; dy++) for (int dx=-FIT; dx<=FIT; dx++){
+    vec2 p; float len; ivec2 q = c+ivec2(dx,dy);
+    vec4 bq = texelFetch(tR, clamp(q, ivec2(0), N-1), 0);
+    if ((wax ? bq.xy : bq.zw) != (wax ? body.xy : body.zw)) continue;   // only this body's own interface
+    if (!segment(q, c, p, len)) continue;
+    float z = dot(p,p), t = max(0.0, 1.0 - z/float(FIT*FIT));     // t: tapers the weight to 0 at FIT cells
+    float w = len*exp(-z/(2.0*${SMALL_FIT_SIGMA}*${SMALL_FIT_SIGMA}))*t*t;
+    if (w <= 0.0) continue;
+    S1 += w; Sx += w*p.x; Sy += w*p.y; Sxx += w*p.x*p.x; Sxy += w*p.x*p.y; Syy += w*p.y*p.y;
+    Sz += w*z; Sxz += w*p.x*z; Syz += w*p.y*z; n++;
+  }
+  if (n < 3) return 0.0;
+  // centre the moments (better conditioned), then solve the 2×2 system for the circle's centre
+  vec2 mean = vec2(Sx,Sy)/S1;
+  float cxx = Sxx/S1 - mean.x*mean.x, cxy = Sxy/S1 - mean.x*mean.y, cyy = Syy/S1 - mean.y*mean.y;
+  float zm = Sz/S1, cxz = Sxz/S1 - mean.x*zm, cyz = Syz/S1 - mean.y*zm;
+  float det = cxx*cyy - cxy*cxy;
+  if (det < 1e-6*(cxx+cyy)*(cxx+cyy)) return 0.0;               // points (nearly) on a line
+  vec2 ctr = 0.5*vec2(cyy*cxz - cxy*cyz, cxx*cyz - cxy*cxz)/det;
+  float R2 = dot(ctr,ctr) - 2.0*dot(ctr,mean) + zm;              // mean of |p - ctr|²
+  if (!(R2 > 0.0)) return 0.0;
+  return (dot(ctr, m) < 0.0 ? 1.0 : -1.0)/(h*sqrt(R2));         // centre on the wax side: wax convex
 }
 void main(){
   ivec2 c = ivec2(gl_FragCoord.xy);
   float fmin = 1.0, fmax = 0.0;
   for (int dy=-1; dy<=1; dy++) for (int dx=-1; dx<=1; dx++){ float f = Fc(c+ivec2(dx,dy)); fmin=min(fmin,f); fmax=max(fmax,f); }
   if (fmax - fmin < 1e-4) { o = vec4(0); return; }            // no interface nearby
-  // A body too small for height functions (a drop of wax with only liquid around it, or a pocket
-  // of liquid inside wax of this field, that fits within SMALL cells of this one: the window's
-  // rim is all liquid, counting every colour, or all this field's wax): the curvature of the
-  // circle of the same area, 1/R with R = sqrt(A/π). Where another colour's wax is in the window
-  // (a blob touching another, or a hole in a blob that another fills) the height functions stay.
-  float rmin = 1.0, rmax = 0.0;
-  for (int d=-SMALL; d<=SMALL; d++){
-    float a = Ftot(c+ivec2(d,-SMALL)), b = Ftot(c+ivec2(d,SMALL)), e = Ftot(c+ivec2(-SMALL,d)), w = Ftot(c+ivec2(SMALL,d));
-    float ka = Fc(c+ivec2(d,-SMALL)), kb = Fc(c+ivec2(d,SMALL)), ke = Fc(c+ivec2(-SMALL,d)), kw = Fc(c+ivec2(SMALL,d));
-    rmin = min(rmin, min(min(ka,kb), min(ke,kw))); rmax = max(rmax, max(max(a,b), max(e,w)));
+  // A body too small for height functions: a drop of wax, or a pocket of liquid inside wax of this
+  // field, at most SMALL cells across and not touching wax of another colour (bodiesInit). Every
+  // cell of it gets the curvature of a circle fitted to its own interface near the cell
+  // (fittedCurvature), or if none fits, of the circle of the same area, 1/R with R = sqrt(A/π).
+  // The test is the body's, not the cell's: with it made per cell (is the body inside a window
+  // around this cell?), a blob with another 5–10 cells away got the fit on its near side and
+  // height functions on its far side, and the mismatch pushed the two apart.
+  // The cell's body: its own, or a neighbour's for a cell just outside it (a liquid cell next to a
+  // drop belongs to the drop's surface too: its curvature goes into the faces between them).
+  vec4 body = vec4(-1.0);
+  bool wax = false, pocket = false;
+  for (int k=0; k<9 && !wax; k++){                              // the cell itself first (k = 0: offset 0)
+    int m = (k+4)%9;
+    vec4 b = texelFetch(tR, clamp(c + ivec2(m%3-1, m/3-1), ivec2(0), N-1), 0);
+    if (smallBody(b.xy)) { body = b; wax = true; }
   }
-  if (rmax < 0.02 || rmin > 0.98) {
-    float A = 0.0, other = 0.0;                                 // other: wax of other colours in the window
+  for (int k=0; k<9 && !wax && !pocket; k++){
+    int m = (k+4)%9;
+    vec4 b = texelFetch(tR, clamp(c + ivec2(m%3-1, m/3-1), ivec2(0), N-1), 0);
+    if (smallBody(b.zw)) { body = b; pocket = true; }
+  }
+  if (wax || pocket) {
+    float A = 0.0;                                              // the body's area (cells)
     for (int dy=-SMALL+1; dy<SMALL; dy++) for (int dx=-SMALL+1; dx<SMALL; dx++){
       ivec2 q = c+ivec2(dx,dy);
-      if (all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, N))) {
-        float f = Fc(q);
-        A += rmax < 0.02 ? f : 1.0-f;
-        other += max(Ftot(q)-f, 0.0);
-      }
+      if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, N))) continue;
+      vec4 bq = texelFetch(tR,q,0);
+      float f = clamp(texelFetch(tF,q,0).r, 0.0, 1.0);
+      if (wax ? bq.xy == body.xy : bq.zw == body.zw) A += wax ? f : 1.0-f;
     }
     // at most 1/h, as below: a faint remnant (A ≪ 1) must not get a huge curvature
-    if (A > 0.5 && other < 0.02) { o = vec4(clamp((rmax < 0.02 ? 1.0 : -1.0)/(h*sqrt(A/3.14159265)), -1.0/h, 1.0/h), 1.0, 1.0, 0); return; }
+    if (A > 0.5) {
+      float k = (wax ? 1.0 : -1.0)/(h*sqrt(A/3.14159265));
+      if (FIT > 0) {
+        float gx = (Fc(c+ivec2(1,1))+2.0*Fc(c+ivec2(1,0))+Fc(c+ivec2(1,-1))) - (Fc(c+ivec2(-1,1))+2.0*Fc(c+ivec2(-1,0))+Fc(c+ivec2(-1,-1)));
+        float gy = (Fc(c+ivec2(1,1))+2.0*Fc(c+ivec2(0,1))+Fc(c+ivec2(-1,1))) - (Fc(c+ivec2(1,-1))+2.0*Fc(c+ivec2(0,-1))+Fc(c+ivec2(-1,-1)));
+        float kf = fittedCurvature(c, -vec2(gx,gy), body, wax);
+        if (kf != 0.0) k = kf;
+      }
+      // y, z: the body's ranges + 1, for curvatureFill (which sets them back to 1); w: 1 wax, 2 pocket
+      vec2 id = (wax ? body.xy : body.zw) + 1.0;
+      o = vec4(clamp(k, -1.0/h, 1.0/h), id, wax ? 1.0 : 2.0); return;
+    }
   }
   float gx = (Fc(c+ivec2(1,1))+2.0*Fc(c+ivec2(1,0))+Fc(c+ivec2(1,-1))) - (Fc(c+ivec2(-1,1))+2.0*Fc(c+ivec2(-1,0))+Fc(c+ivec2(-1,-1)));
   float gy = (Fc(c+ivec2(1,1))+2.0*Fc(c+ivec2(0,1))+Fc(c+ivec2(-1,1))) - (Fc(c+ivec2(1,-1))+2.0*Fc(c+ivec2(0,-1))+Fc(c+ivec2(-1,-1)));
@@ -333,11 +532,38 @@ void main(){
 }`,
 
   // Replace fallback curvatures by a distance-weighted mean of height-function values within 2 cells.
+  // On a small body (K.w > 0), take out the part of the fitted curvature that pushes the body as a
+  // whole: the fit's small errors differ from side to side, and the net force they leave (the sum
+  // of κ·∇F over the body, which is exactly zero for a constant κ) drove a pocket 2 cells across
+  // off at a growing speed. κ − b·n, with b chosen so the sum is zero over the body (its own cells
+  // only, by its ranges in K.yz; all of them lie within SMALL cells), keeps the pull that rounds it
+  // and no push.
   curvatureFill: HEADER + `
-uniform sampler2D tK;
+#define SMALL ${SMALL_BODY}
+uniform sampler2D tK, tF;
+vec2 gradF(ivec2 q){ return 0.5*vec2(cellAt(tF,q+ivec2(1,0)) - cellAt(tF,q-ivec2(1,0)), cellAt(tF,q+ivec2(0,1)) - cellAt(tF,q-ivec2(0,1))); }
 void main(){
   ivec2 c = ivec2(gl_FragCoord.xy);
   vec4 k = texelFetch(tK,c,0);
+  if (k.w > 0.0) {
+    vec2 r = vec2(0.0); float mxx = 0.0, mxy = 0.0, myy = 0.0;
+    for (int dy=-SMALL; dy<=SMALL; dy++) for (int dx=-SMALL; dx<=SMALL; dx++){
+      ivec2 q = c+ivec2(dx,dy);
+      if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, N))) continue;
+      vec4 kk = texelFetch(tK,q,0);
+      if (kk.w != k.w || kk.yz != k.yz) continue;               // this body only
+      vec2 g = gradF(q); float gl = length(g);
+      if (gl < 1e-6) continue;
+      r += kk.x*g; mxx += g.x*g.x/gl; mxy += g.x*g.y/gl; myy += g.y*g.y/gl;
+    }
+    float det = mxx*myy - mxy*mxy;
+    vec2 g = gradF(c); float gl = length(g);
+    if (det > 1e-12 && gl > 1e-6) {
+      vec2 b = vec2(myy*r.x - mxy*r.y, mxx*r.y - mxy*r.x)/det;
+      k.x -= dot(b, g/gl);
+    }
+    o = vec4(k.x, 1.0, 1.0, k.w); return;
+  }
   if (k.y == 0.0 || k.z > 0.0) { o = k; return; }
   float s = 0.0, w = 0.0;
   for (int dy=-2; dy<=2; dy++) for (int dx=-2; dx<=2; dx++){

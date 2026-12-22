@@ -1,7 +1,7 @@
 // WGSL compute kernels of the WebGPU solver, plus the drawing shader. Each kernel lists its
 // bindings as [name, kind]; the solver creates bind groups from the same lists by name.
 
-import { SMALL_SOLVE_CELLS, SMALL_BODY } from '../physics';
+import { SMALL_SOLVE_CELLS, SMALL_BODY, SMALL_FIT, SMALL_FIT_SIGMA } from '../physics';
 
 type Axis = 'x' | 'y';
 export type BindingKind = 'grid' | 'params' | 'level' | 'reduce' | 'variant' | 'read' | 'write' | 'read4' | 'write4';
@@ -214,6 +214,84 @@ fn faceFlux(f: vec2i, T0: f32) -> f32 {
 KERNELS.heatAdvectX = heatAdvectKernel('x');
 KERNELS.heatAdvectY = heatAdvectKernel('y');
 
+// Each liquid's heat carried with that liquid (see heatPhaseKernel in the WebGL kernels). The heat
+// state is T (Ts, what everything else reads) and H = (D, Fh, -, -): D = T_wax - T_water in cells
+// holding both, Fh the wax fraction as the heat sweeps see it. variant.stage: 0 in the first sweep
+// (the wax is F0, the step's start), 1 in the second (the wax is Hs.y, after the first sweep).
+const heatPhaseKernel = (axis: Axis): Kernel => {
+  const X = axis === 'x', along = axis, across = X ? 'y' : 'x';
+  const e = X ? 'vec2i(1, 0)' : 'vec2i(0, 1)';
+  return {
+    bindings: [['grid', 'grid'], ['params', 'params'], ['variant', 'variant'], ['Ts', 'read'], ['Hs', 'read4'],
+      ['Tstart', 'read'], ['Hstart', 'read4'], ['F0', 'read'], ['Vel', 'read'], ['Tout', 'write'], ['Hout', 'write4']],
+    src: `
+fn idx(c: vec2i) -> i32 { let q = clamp(c, vec2i(0), vec2i(grid.nx - 1, grid.ny - 1)); return q.x + q.y * grid.nx; }
+fn cellAt(c: vec2i) -> f32 { let o = idx(c); return select(Hs[o].y, F0[o], variant.stage == 0); }
+fn Fnow(c: vec2i) -> f32 { return clamp(cellAt(c), 0.0, 1.0); }
+` + PLIC + `
+fn velAt(f: vec2i) -> f32 { return Vel[${X ? 'f.x + f.y * (grid.nx + 1)' : 'f.x + f.y * grid.nx'}]; }
+fn waxFlux(f: vec2i, u: f32) -> f32 {
+  let courant = abs(u) * params.dt / grid.h;
+  let up = select(f, f - ${e}, u > 0.0);
+  let Fup = cellAt(up);
+  var frac = Fup;
+  if (Fup > 1e-6 && Fup < 1.0 - 1e-6 && courant > 0.0) {
+    let m = interfaceNormal(up);
+    if (any(m != vec2f(0.0))) {
+      let a = lineConstant(abs(m.x), abs(m.y), Fup);
+      var s0 = select(0.0, 1.0 - courant, u > 0.0);
+      if (m.${along} < 0.0) { s0 = 1.0 - s0 - courant; }
+      let m1 = abs(m.${along}) * courant; let m2 = abs(m.${across}); let s = m1 + m2;
+      frac = cutVolume(m1 / s, m2 / s, (a - abs(m.${along}) * s0) / s);
+    }
+  }
+  return sign(u) * courant * frac;
+}
+fn waxShare(F: f32) -> f32 { let a = F * params.heatC.z; return a / (a + (1.0 - F) * params.heatC.w); }
+fn split(T: f32, D: f32, F: f32) -> vec2f { let w = waxShare(F); return vec2f(T + (1.0 - w) * D, T - w * D); }
+fn phasesNow(c: vec2i) -> vec2f { let o = idx(c); return split(Ts[o], Hs[o].x, Fnow(c)); }
+fn vanLeer(du: f32, dd: f32) -> f32 { return select(0.0, 2.0 * du * dd / (du + dd), du * dd > 0.0); }
+fn faceT(f: vec2i, cr: f32) -> vec2f {
+  let pos = cr > 0.0;
+  let u = select(f, f - ${e}, pos); let d = select(f - ${e}, f, pos); let uu = select(f + ${e}, f - 2 * ${e}, pos);
+  let Tu = phasesNow(u); let Td = phasesNow(d); let Tuu = phasesNow(uu);
+  let Fu = Fnow(u); let Fd = Fnow(d); let Fuu = Fnow(uu);
+  let k = 0.5 * (1.0 - abs(cr));
+  let s1 = select(0.0, vanLeer(Tu.x - Tuu.x, Td.x - Tu.x), min(Fu, min(Fd, Fuu)) > 0.01);
+  let s2 = select(0.0, vanLeer(Tu.y - Tuu.y, Td.y - Tu.y), max(Fu, max(Fd, Fuu)) < 0.99);
+  return Tu + k * vec2f(s1, s2);
+}
+fn courant(f: vec2i) -> f32 {
+  if (f.${along} == 0 || f.${along} == grid.n${along}) { return 0.0; }
+  return velAt(f) * params.dt / grid.h;
+}
+` + onGrid(`
+  if (c.x >= nx || c.y >= ny) { return; }
+  let o = c.x + c.y * nx; let r = c + ${e};
+  let Fs0 = F0[o]; let F = Fnow(c);
+  let Tst = split(Tstart[o], Hstart[o].x, clamp(Fs0, 0.0, 1.0)); let Tc = phasesNow(c);
+  let cc = select(0.0, 1.0, Fs0 > 0.5);
+  let crL = courant(c); let crR = courant(r);
+  // wax volume in through the left (lower) face and out through the right (upper) one
+  let phL = select(0.0, waxFlux(c, velAt(c)), crL != 0.0); let phR = select(0.0, waxFlux(r, velAt(r)), crR != 0.0);
+  let fL = select(Tc, faceT(c, crL), crL != 0.0); let fR = select(Tc, faceT(r, crR), crR != 0.0);
+  let du = velAt(r) - velAt(c);
+  var Fn = cellAt(c) + (-(phR - phL) + cc * du * params.dt / h);
+  let n1 = F * (Tc.x - Tst.x) + phL * (fL.x - Tst.x) - phR * (fR.x - Tst.x);
+  let n2 = (1.0 - F) * (Tc.y - Tst.y) + (crL - phL) * (fL.y - Tst.y) - (crR - phR) * (fR.y - Tst.y);
+  let lo = min(min(Tc, Tst), min(fL, fR)); let hi = max(max(Tc, Tst), max(fL, fR));
+  var T1 = clamp(Tst.x + n1 / max(Fn, 1e-6), lo.x, hi.x); var T2 = clamp(Tst.y + n2 / max(1.0 - Fn, 1e-6), lo.y, hi.y);
+  Fn = clamp(Fn, 0.0, 1.0);
+  if (Fn < 1e-6) { T1 = T2; }
+  if (Fn > 1.0 - 1e-6) { T2 = T1; }
+  let w = waxShare(Fn);
+  Tout[o] = T2 + w * (T1 - T2);   // exactly T where T1 = T2
+  Hout[o] = vec4f(T1 - T2, Fn, 0.0, 0.0);`),
+  };
+};
+KERNELS.heatPhaseX = heatPhaseKernel('x');
+KERNELS.heatPhaseY = heatPhaseKernel('y');
+
 const HEAT = `
 fn cellK(F0: f32) -> f32 { let F = clamp(F0, 0.0, 1.0); return F * params.heatC.x + (1.0 - F) * params.heatC.y; }
 fn molten(T: f32) -> f32 { return clamp((T - params.wax.x) / (params.wax.y - params.wax.x), 0.0, 1.0); }
@@ -264,8 +342,9 @@ fn lampFlux(c: vec2i) -> f32 {
   return params.heatA.y * exp(-x * x / (2.0 * sd * sd)) * grid.h;
 }
 `;
+// variant.stage 1: the heat state carries D (Hs.x, written to Hout with the wax fraction); 0: D = 0
 KERNELS.heatDiffuse = {
-  bindings: [['grid', 'grid'], ['params', 'params'], ['Ts', 'read'], ['Fs', 'read'], ['Tout', 'write']],
+  bindings: [['grid', 'grid'], ['params', 'params'], ['variant', 'variant'], ['Ts', 'read'], ['Fs', 'read'], ['Hs', 'read4'], ['Tout', 'write'], ['Hout', 'write4']],
   src: TEMP_AT + CELL_AT + HEAT + onGrid(`
   if (c.x >= nx || c.y >= ny) { return; }
   let o = c.x + c.y * nx;
@@ -279,7 +358,13 @@ KERNELS.heatDiffuse = {
     s += 2.0 * k * kn / (k + kn) * (tAt(n) - T) / (h * h);
   }
   s += (lampFlux(c) - heatLoss(c, T, k)) / h - zoneLoss(c, T, F, params.dt);
-  Tout[o] = addHeat(F, T, params.dt * s);`),
+  // the difference between the two liquids relaxes inside the cell (see heatDiffuse in the WebGL kernels)
+  var D = select(0.0, Hs[o].x, variant.stage == 1);
+  let k1 = params.heatC.x; let k2 = params.heatC.y;
+  if (F < 1e-6 || F > 1.0 - 1e-6) { D = 0.0; }
+  else { D /= 1.0 + params.dt * 2.0 / (h * h * (F / k1 + (1.0 - F) / k2)) * (1.0 / (F * params.heatC.z) + 1.0 / ((1.0 - F) * params.heatC.w)); }
+  Tout[o] = addHeat(F, T, params.dt * s);
+  Hout[o] = vec4f(D, F, 0.0, 0.0);`),
 };
 KERNELS.heatStats = {
   bindings: [['grid', 'grid'], ['params', 'params'], ['Ts', 'read'], ['Fs', 'read'], ['Out', 'write4']],
@@ -291,9 +376,50 @@ KERNELS.heatStats = {
 };
 
 // ---------- curvature ----------
+// ---------- bodies, for the small-body curvature (see bodiesInit in the WebGL kernels) ----------
+const BODIES = `
+const LARGE = 4095.0;
+fn unpackR(v: f32) -> vec2f { let lo = floor(v / 4096.0); return vec2f(lo, v - lo * 4096.0); }
+fn packR(r: vec2f) -> f32 { return r.x * 4096.0 + r.y; }
+fn smallBody(r: vec2f) -> bool { return r.x >= 0.0 && r.x != LARGE; }
+`;
+KERNELS.bodiesInit = {
+  bindings: [['grid', 'grid'], ['Fs', 'read'], ['Ft', 'read'], ['Rout', 'write4']],
+  src: BODIES + onGrid(`
+  if (c.x >= nx || c.y >= ny) { return; }
+  let o = c.x + c.y * nx;
+  let f = Fs[o]; var other = 0.0;
+  for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
+    let q = c + vec2i(dx, dy);
+    if (all(q >= vec2i(0)) && q.x < nx && q.y < ny) { other = max(other, Ft[q.x + q.y * nx] - Fs[q.x + q.y * nx]); }
+  } }
+  let r = select(vec2f(packR(vec2f(f32(c.x), f32(c.x))), packR(vec2f(f32(c.y), f32(c.y)))), vec2f(LARGE), other > 0.02);
+  Rout[o] = vec4f(select(vec2f(-1.0), r, f > 0.01), select(vec2f(-1.0), r, f < 0.99));`),
+};
+KERNELS.bodiesStep = {
+  bindings: [['grid', 'grid'], ['Rin', 'read4'], ['Rout', 'write4']],
+  src: BODIES + `
+fn grow(a: vec2f, b: vec2f) -> vec2f {
+  var x = unpackR(a.x); var y = unpackR(a.y); let u = unpackR(b.x); let v = unpackR(b.y);
+  x = vec2f(min(x.x, u.x), max(x.y, u.y)); y = vec2f(min(y.x, v.x), max(y.y, v.y));
+  return select(vec2f(packR(x), packR(y)), vec2f(LARGE), x.y - x.x >= f32(${SMALL_BODY}) || y.y - y.x >= f32(${SMALL_BODY}));
+}
+` + onGrid(`
+  if (c.x >= nx || c.y >= ny) { return; }
+  var r = Rin[c.x + c.y * nx];
+  for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
+    let q = c + vec2i(dx, dy);
+    if (any(q < vec2i(0)) || q.x >= nx || q.y >= ny) { continue; }
+    let n = Rin[q.x + q.y * nx];
+    if (r.x >= 0.0 && n.x >= 0.0) { let g = grow(r.xy, n.xy); r = vec4f(g, r.zw); }
+    if (r.z >= 0.0 && n.z >= 0.0) { let g = grow(r.zw, n.zw); r = vec4f(r.xy, g); }
+  } }
+  Rout[c.x + c.y * nx] = r;`),
+};
+
 KERNELS.curvature = {
-  bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Ft', 'read'], ['Kout', 'write4']],
-  src: CELL_AT + `
+  bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Rs', 'read4'], ['Kout', 'write4']],
+  src: CELL_AT + PLIC + BODIES + `
 // cells beyond the walls hold liquid in proportion to the wetting, below the bottom wax (see the WebGL kernel)
 fn ghost(c: vec2i, f: f32) -> f32 { return select(f * (1.0 - params.wall.x), f + (1.0 - f) * params.wax3.z, c.y < 0); }
 fn Fc(c: vec2i) -> f32 {
@@ -301,12 +427,63 @@ fn Fc(c: vec2i) -> f32 {
   let inside = all(c >= vec2i(0)) && c.x < grid.nx && c.y < grid.ny;
   return select(ghost(c, f), f, inside);
 }
-// the total wax fraction (all colours; Fs itself without blobs), the same way
-fn Ftot(c: vec2i) -> f32 {
-  let q = clamp(c, vec2i(0), vec2i(grid.nx - 1, grid.ny - 1));
-  let f = clamp(Ft[q.x + q.y * grid.nx], 0.0, 1.0);
-  let inside = all(c >= vec2i(0)) && c.x < grid.nx && c.y < grid.ny;
-  return select(ghost(c, f), f, inside);
+fn youngs(q: vec2i) -> vec2f {
+  let gx = (Fc(q+vec2i(1,1)) + 2.0*Fc(q+vec2i(1,0)) + Fc(q+vec2i(1,-1))) - (Fc(q+vec2i(-1,1)) + 2.0*Fc(q+vec2i(-1,0)) + Fc(q+vec2i(-1,-1)));
+  let gy = (Fc(q+vec2i(1,1)) + 2.0*Fc(q+vec2i(0,1)) + Fc(q+vec2i(-1,1))) - (Fc(q+vec2i(1,-1)) + 2.0*Fc(q+vec2i(0,-1)) + Fc(q+vec2i(-1,-1)));
+  return -vec2f(gx, gy);
+}
+// the middle of cell q's PLIC segment relative to the centre of cell c (xy, cell units) and its length (z); z = 0: none.
+// Reads the field clamped at the walls, not Fc with its ghosts: with Fc, SwiftShader took minutes to compile this kernel.
+fn segment(q: vec2i, c: vec2i) -> vec3f {
+  let f = cellAt(q);
+  if (f <= 1e-3 || f >= 1.0 - 1e-3 || any(q < vec2i(0)) || q.x >= grid.nx || q.y >= grid.ny) { return vec3f(0.0); }
+  let gx = (cellAt(q+vec2i(1,1)) + 2.0*cellAt(q+vec2i(1,0)) + cellAt(q+vec2i(1,-1))) - (cellAt(q+vec2i(-1,1)) + 2.0*cellAt(q+vec2i(-1,0)) + cellAt(q+vec2i(-1,-1)));
+  let gy = (cellAt(q+vec2i(1,1)) + 2.0*cellAt(q+vec2i(0,1)) + cellAt(q+vec2i(-1,1))) - (cellAt(q+vec2i(1,-1)) + 2.0*cellAt(q+vec2i(0,-1)) + cellAt(q+vec2i(-1,-1)));
+  var m = -vec2f(gx, gy); let s = abs(m.x) + abs(m.y);
+  if (s < 1e-9) { return vec3f(0.0); }
+  m = m / s;
+  let m1 = abs(m.x); let m2 = abs(m.y); let a = lineConstant(m1, m2, f);
+  var r: vec2f; var len: f32;
+  if (m1 < 1e-6) { r = vec2f(0.5, a / m2); len = 1.0; }
+  else if (m2 < 1e-6) { r = vec2f(a / m1, 0.5); len = 1.0; }
+  else {
+    let x0 = max(0.0, (a - m2) / m1); let x1 = min(1.0, a / m1); let xm = 0.5 * (x0 + x1);
+    r = vec2f(xm, (a - m1 * xm) / m2); len = (x1 - x0) * sqrt(1.0 + m1 * m1 / (m2 * m2));
+  }
+  let p = vec2f(select(r.x, 1.0 - r.x, m.x < 0.0), select(r.y, 1.0 - r.y, m.y < 0.0)) + vec2f(q - c) - 0.5;
+  return vec3f(p, len);
+}
+fn idxR(c: vec2i) -> i32 { let q = clamp(c, vec2i(0), vec2i(grid.nx - 1, grid.ny - 1)); return q.x + q.y * grid.nx; }
+// curvature at c of a small body from a circle fitted to the nearby PLIC segments (see the WebGL kernel); 0: none fits
+fn fittedCurvature(c: vec2i, m: vec2f, h: f32, body: vec2f, wax: bool) -> f32 {
+  var S1 = 0.0; var Sx = 0.0; var Sy = 0.0; var Sxx = 0.0; var Sxy = 0.0; var Syy = 0.0; var Sz = 0.0; var Sxz = 0.0; var Syz = 0.0;
+  var n = 0;
+  // the reach comes through a value the compiler cannot fold, so it keeps these loops as loops (unrolled,
+  // they made the shader so large that SwiftShader took minutes over it)
+  let R = select(${SMALL_FIT}, 0, grid.nx < 0);
+  for (var dy = -R; dy <= R; dy++) { for (var dx = -R; dx <= R; dx++) {
+    let q = c + vec2i(dx, dy);
+    let bq = Rs[idxR(q)];
+    if (any(select(bq.zw, bq.xy, wax) != body)) { continue; }   // only this body's own interface
+    let sg = segment(q, c);
+    if (sg.z <= 0.0) { continue; }
+    let p = sg.xy; let z = dot(p, p);
+    let t = max(0.0, 1.0 - z / f32(R * R));
+    let w = sg.z * exp(-z / (2.0 * ${SMALL_FIT_SIGMA} * ${SMALL_FIT_SIGMA})) * t * t;
+    if (w <= 0.0) { continue; }
+    S1 += w; Sx += w * p.x; Sy += w * p.y; Sxx += w * p.x * p.x; Sxy += w * p.x * p.y; Syy += w * p.y * p.y;
+    Sz += w * z; Sxz += w * p.x * z; Syz += w * p.y * z; n++;
+  } }
+  if (n < 3) { return 0.0; }
+  let mean = vec2f(Sx, Sy) / S1;
+  let cxx = Sxx / S1 - mean.x * mean.x; let cxy = Sxy / S1 - mean.x * mean.y; let cyy = Syy / S1 - mean.y * mean.y;
+  let zm = Sz / S1; let cxz = Sxz / S1 - mean.x * zm; let cyz = Syz / S1 - mean.y * zm;
+  let det = cxx * cyy - cxy * cxy;
+  if (det < 1e-6 * (cxx + cyy) * (cxx + cyy)) { return 0.0; }
+  let ctr = 0.5 * vec2f(cyy * cxz - cxy * cyz, cxx * cyz - cxy * cxz) / det;
+  let R2 = dot(ctr, ctr) - 2.0 * dot(ctr, mean) + zm;
+  if (!(R2 > 0.0)) { return 0.0; }
+  return select(-1.0, 1.0, dot(ctr, m) < 0.0) / (h * sqrt(R2));
 }
 ` + onGrid(`
   if (c.x >= nx || c.y >= ny) { return; }
@@ -314,25 +491,36 @@ fn Ftot(c: vec2i) -> f32 {
   var fmin = 1.0; var fmax = 0.0;
   for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) { let f = Fc(c + vec2i(dx, dy)); fmin = min(fmin, f); fmax = max(fmax, f); } }
   if (fmax - fmin < 1e-4) { Kout[o] = vec4f(0.0); return; }
-  // a body too small for height functions, touching no other wax: the curvature of the circle of its area (see the WebGL kernel)
+  // a body at most SMALL cells across, touching no other wax: the curvature of a circle fitted to its
+  // interface near this cell, or if none fits, of the circle of its area; decided per body (see the WebGL kernel)
   let S = ${SMALL_BODY};
-  var rmin = 1.0; var rmax = 0.0;
-  for (var d = -S; d <= S; d++) {
-    let a = Ftot(c + vec2i(d, -S)); let b = Ftot(c + vec2i(d, S)); let e = Ftot(c + vec2i(-S, d)); let w = Ftot(c + vec2i(S, d));
-    let ka = Fc(c + vec2i(d, -S)); let kb = Fc(c + vec2i(d, S)); let ke = Fc(c + vec2i(-S, d)); let kw = Fc(c + vec2i(S, d));
-    rmin = min(rmin, min(min(ka, kb), min(ke, kw))); rmax = max(rmax, max(max(a, b), max(e, w)));
+  var body = vec4f(-1.0); var wax = false; var pocket = false;
+  for (var k = 0; k < 9; k++) {
+    let m = (k + 4) % 9;
+    let b = Rs[idxR(c + vec2i(m % 3 - 1, m / 3 - 1))];
+    if (!wax && smallBody(b.xy)) { body = b; wax = true; }
   }
-  if (rmax < 0.02 || rmin > 0.98) {
-    var A = 0.0; var other = 0.0;
+  for (var k = 0; k < 9; k++) {
+    let m = (k + 4) % 9;
+    let b = Rs[idxR(c + vec2i(m % 3 - 1, m / 3 - 1))];
+    if (!wax && !pocket && smallBody(b.zw)) { body = b; pocket = true; }
+  }
+  if (wax || pocket) {
+    let id = select(body.zw, body.xy, wax);
+    var A = 0.0;
     for (var dy = -S + 1; dy < S; dy++) { for (var dx = -S + 1; dx < S; dx++) {
       let q = c + vec2i(dx, dy);
-      if (all(q >= vec2i(0)) && q.x < nx && q.y < ny) {
-        let f = Fc(q);
-        A += select(1.0 - f, f, rmax < 0.02);
-        other += max(Ftot(q) - f, 0.0);
-      }
+      if (any(q < vec2i(0)) || q.x >= nx || q.y >= ny) { continue; }
+      let bq = Rs[q.x + q.y * nx];
+      let f = clamp(Fs[q.x + q.y * nx], 0.0, 1.0);
+      if (all(select(bq.zw, bq.xy, wax) == id)) { A += select(1.0 - f, f, wax); }
     } }
-    if (A > 0.5 && other < 0.02) { Kout[o] = vec4f(clamp(select(-1.0, 1.0, rmax < 0.02) / (h * sqrt(A / 3.14159265)), -1.0 / h, 1.0 / h), 1.0, 1.0, 0.0); return; }
+    if (A > 0.5) {
+      var k = select(-1.0, 1.0, wax) / (h * sqrt(A / 3.14159265));
+      if (${SMALL_FIT} > 0) { let kf = fittedCurvature(c, youngs(c), h, id, wax); if (kf != 0.0) { k = kf; } }
+      // y, z: the body's ranges + 1, for curvatureFill (which sets them back to 1); w: 1 wax, 2 pocket
+      Kout[o] = vec4f(clamp(k, -1.0 / h, 1.0 / h), id + 1.0, select(2.0, 1.0, wax)); return;
+    }
   }
   let gx = (Fc(c+vec2i(1,1)) + 2.0*Fc(c+vec2i(1,0)) + Fc(c+vec2i(1,-1))) - (Fc(c+vec2i(-1,1)) + 2.0*Fc(c+vec2i(-1,0)) + Fc(c+vec2i(-1,-1)));
   let gy = (Fc(c+vec2i(1,1)) + 2.0*Fc(c+vec2i(0,1)) + Fc(c+vec2i(-1,1))) - (Fc(c+vec2i(1,-1)) + 2.0*Fc(c+vec2i(0,-1)) + Fc(c+vec2i(-1,-1)));
@@ -367,11 +555,34 @@ fn Ftot(c: vec2i) -> f32 {
   Kout[o] = vec4f(kappa, select(0.02, 1.0, ok), select(0.0, 1.0, ok), 0.0);`),
 };
 KERNELS.curvatureFill = {
-  bindings: [['grid', 'grid'], ['Kin', 'read4'], ['Kout', 'write4']],
-  src: onGrid(`
+  // and on a small body (K.w > 0) takes out the part of the fitted curvature that pushes it as a whole (see the WebGL kernel)
+  bindings: [['grid', 'grid'], ['Kin', 'read4'], ['Fs', 'read'], ['Kout', 'write4']],
+  src: CELL_AT + `
+fn gradF(q: vec2i) -> vec2f { return 0.5 * vec2f(cellAt(q + vec2i(1, 0)) - cellAt(q - vec2i(1, 0)), cellAt(q + vec2i(0, 1)) - cellAt(q - vec2i(0, 1))); }
+` + onGrid(`
   if (c.x >= nx || c.y >= ny) { return; }
   let o = c.x + c.y * nx;
-  let k = Kin[o];
+  var k = Kin[o];
+  if (k.w > 0.0) {
+    var r = vec2f(0.0); var mxx = 0.0; var mxy = 0.0; var myy = 0.0;
+    let S = select(${SMALL_BODY}, 0, nx < 0);   // not folded, so not unrolled (see fittedCurvature)
+    for (var dy = -S; dy <= S; dy++) { for (var dx = -S; dx <= S; dx++) {
+      let q = c + vec2i(dx, dy);
+      if (any(q < vec2i(0)) || q.x >= nx || q.y >= ny) { continue; }
+      let kk = Kin[q.x + q.y * nx];
+      if (kk.w != k.w || any(kk.yz != k.yz)) { continue; }   // this body only
+      let g = gradF(q); let gl = length(g);
+      if (gl < 1e-6) { continue; }
+      r += kk.x * g; mxx += g.x * g.x / gl; mxy += g.x * g.y / gl; myy += g.y * g.y / gl;
+    } }
+    let det = mxx * myy - mxy * mxy;
+    let g = gradF(c); let gl = length(g);
+    if (det > 1e-12 && gl > 1e-6) {
+      let b = vec2f(myy * r.x - mxy * r.y, mxx * r.y - mxy * r.x) / det;
+      k.x -= dot(b, g / gl);
+    }
+    Kout[o] = vec4f(k.x, 1.0, 1.0, k.w); return;
+  }
   if (k.y == 0.0 || k.z > 0.0) { Kout[o] = k; return; }
   var s = 0.0; var w = 0.0;
   for (var dy = -2; dy <= 2; dy++) { for (var dx = -2; dx <= 2; dx++) {

@@ -14,7 +14,7 @@
 //   - Grid: nx × ny square cells of size h. MAC staggering: F and pressure at cell centres,
 //     u on vertical faces ((nx+1) × ny values), v on horizontal faces (nx × (ny+1) values).
 
-export type InitialInterface = 'flat' | 'drop' | 'layers' | 'collide';
+export type InitialInterface = 'flat' | 'drop' | 'layers' | 'collide' | 'pair';
 
 export interface SimParams {
   L: number; H: number; nx: number;
@@ -60,6 +60,8 @@ export interface SimParams {
   initTilt: number; initWaveAmp: number; initWaveMode: number; dropR: number;
   /** 'drop': centre of the drop as fractions of the width and the height (default the middle) */
   dropX?: number; dropY?: number;
+  /** 'pair': the liquid between the two drops, in cells (6 by default) */
+  pairGap?: number;
   /** 'collide': the drops' temperatures, this much above (lower drop) and below (upper drop) Tinit (K) */
   collideDT?: number;
   /** 'layers': depth of the wax layer under the cap, as a fraction of the height */
@@ -142,11 +144,24 @@ export interface SimParams {
 
 /**
  * Bodies too small for height-function curvature (a drop of wax or a pocket of liquid that fits
- * within this many cells of an interface cell, so about this many cells across or less) get the
- * curvature of the circle of the same area instead (both engines' curvature kernels). 10 keeps a
- * 3 mm water bubble (8 cells across) inside a wax drop still; 8 left it half on each method.
+ * within this many cells of an interface cell, so about this many cells across or less) get their
+ * curvature from a circle fitted to their own interface instead (both engines' curvature
+ * kernels). 10 keeps a 3 mm water bubble (8 cells across) inside a wax drop still; 8 left it half
+ * on each method.
  */
 export const SMALL_BODY = 10;
+/**
+ * The fit on those bodies: a least-squares circle through the middles of the PLIC segments within
+ * SMALL_FIT cells, weighted by each segment's length and a Gaussian of its distance (SMALL_FIT_SIGMA
+ * cells) tapered to zero at SMALL_FIT. On a small drop it sees the whole drop and gives its circle;
+ * on a deformed one it follows the local shape, so surface tension pulls it back to round. (The
+ * circle of the same area everywhere, used before, has no such pull: a 2 mm drop rising on the
+ * default grid was pressed into a sheet 4–9 times wider than tall and rose at 9 mm/s instead of
+ * about 20.) 5 and 2.5 keep a drop of 1–2 mm at rest to under 3e-5 m/s; a sharper or untapered
+ * weight let the set of segments jump and stirred it at up to 2e-2 m/s.
+ */
+export const SMALL_FIT = 5;
+export const SMALL_FIT_SIGMA = '2.5';
 
 export const DEFAULTS: SimParams = {
   // container (m): width L, height H, and grid resolution (cells across the width)
@@ -414,14 +429,23 @@ export function thermalProperties(p: SimParams): { rc1: number; rc2: number; lat
 export const referenceDensity = (p: SimParams): number => 0.5 * (p.rho1 + p.rho2);
 
 /** Initial temperature in every cell (°C), given the initial wax fraction. */
-export function initialTemperature(p: SimParams, F: Float32Array, nx: number, ny: number, h: number): Float32Array<ArrayBuffer> {
-  const T = new Float32Array(nx * ny), k = (p.initWaveMode || 1) * Math.PI / p.L;
+/**
+ * The starting temperature. Where the wax starts at a temperature of its own and D is given, a cell
+ * holding both liquids gets each its own (D = T_wax - T_water, T their heat-capacity weighted mean);
+ * without D, T is their volume-weighted mean.
+ */
+export function initialTemperature(p: SimParams, F: Float32Array, nx: number, ny: number, h: number, D?: Float32Array): Float32Array<ArrayBuffer> {
+  const T = new Float32Array(nx * ny), k = (p.initWaveMode || 1) * Math.PI / p.L, th = thermalProperties(p);
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
     const x = (i + 0.5) * h, y = (j + 0.5) * h, f = F[j * nx + i];
     const liquid = p.Tinit + (p.TinitSlope || 0) * y + (p.TinitWave || 0) * Math.cos(k * x);
     // 'collide': the lower drop warmer (it rises), the upper one cooler (it sinks)
     const wax = p.init === 'collide' ? p.Tinit + (y < 0.5 * ny * h ? 1 : -1) * (p.collideDT ?? 5) : p.TinitWax;
-    T[j * nx + i] = wax === undefined ? liquid : f * wax + (1 - f) * liquid;
+    if (wax === undefined) T[j * nx + i] = liquid;
+    else if (D && f > 1e-6 && f < 1 - 1e-6) {
+      const w = f * th.rc1 / (f * th.rc1 + (1 - f) * th.rc2);
+      T[j * nx + i] = liquid + w * (wax - liquid); D[j * nx + i] = wax - liquid;
+    } else T[j * nx + i] = f * wax + (1 - f) * liquid;
   }
   return T;
 }
@@ -482,21 +506,23 @@ export function initialVolumeFraction(p: SimParams, nx: number, ny: number, h: n
   const S = 64; // sub-samples per cell side for curved interfaces
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
     let v: number;
-    if (p.init === 'drop' || p.init === 'collide') {
+    if (p.init === 'drop' || p.init === 'collide' || p.init === 'pair') {
       // circular drop of wax, radius dropR, centred at (dropX·L, dropY·Hs), the middle by default;
       // 'collide': two of them on the centre line, 3 radii above and below the middle (4 radii of liquid
-      // between them), so they meet within seconds whatever the container's height
-      const R = p.dropR, cx = (p.dropX ?? 0.5) * L;
-      const cys = p.init === 'collide' ? [0.5 * Hs - 3 * R, 0.5 * Hs + 3 * R] : [(p.dropY ?? 0.5) * Hs];
+      // between them), so they meet within seconds whatever the container's height;
+      // 'pair': two of them side by side in the middle, pairGap cells of liquid between them
+      const R = p.dropR, off = R + 0.5 * (p.pairGap ?? 6) * h;
+      const centres: [number, number][] = p.init === 'collide' ? [[0.5 * L, 0.5 * Hs - 3 * R], [0.5 * L, 0.5 * Hs + 3 * R]]
+        : p.init === 'pair' ? [[0.5 * L - off, 0.5 * Hs], [0.5 * L + off, 0.5 * Hs]] : [[(p.dropX ?? 0.5) * L, (p.dropY ?? 0.5) * Hs]];
       // only cells the circle's edge crosses are sub-sampled (S² points each); the rest are 0 or 1
-      const xc = (i + 0.5) * h, yc = (j + 0.5) * h, d = Math.min(...cys.map(cy => Math.hypot(xc - cx, yc - cy)));
+      const xc = (i + 0.5) * h, yc = (j + 0.5) * h, d = Math.min(...centres.map(([cx, cy]) => Math.hypot(xc - cx, yc - cy)));
       if (d >= R + h) v = 0;
       else if (d <= R - h) v = 1;
       else {
         let inside = 0;
         for (let a = 0; a < S; a++) for (let b = 0; b < S; b++) {
           const x = (i + (a + 0.5) / S) * h, y = (j + (b + 0.5) / S) * h;
-          if (cys.some(cy => (x - cx) ** 2 + (y - cy) ** 2 < R * R)) inside++;
+          if (centres.some(([cx, cy]) => (x - cx) ** 2 + (y - cy) ** 2 < R * R)) inside++;
         }
         v = inside / (S * S);
       }
