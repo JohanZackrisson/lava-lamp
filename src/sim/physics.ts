@@ -14,7 +14,7 @@
 //   - Grid: nx × ny square cells of size h. MAC staggering: F and pressure at cell centres,
 //     u on vertical faces ((nx+1) × ny values), v on horizontal faces (nx × (ny+1) values).
 
-export type InitialInterface = 'flat' | 'drop' | 'layers' | 'collide';
+export type InitialInterface = 'flat' | 'drop' | 'layers' | 'collide' | 'pair';
 
 export interface SimParams {
   L: number; H: number; nx: number;
@@ -60,6 +60,8 @@ export interface SimParams {
   initTilt: number; initWaveAmp: number; initWaveMode: number; dropR: number;
   /** 'drop': centre of the drop as fractions of the width and the height (default the middle) */
   dropX?: number; dropY?: number;
+  /** 'pair': the liquid between the two drops, in cells (6 by default) */
+  pairGap?: number;
   /** 'collide': the drops' temperatures, this much above (lower drop) and below (upper drop) Tinit (K) */
   collideDT?: number;
   /** 'layers': depth of the wax layer under the cap, as a fraction of the height */
@@ -495,21 +497,23 @@ export function initialVolumeFraction(p: SimParams, nx: number, ny: number, h: n
   const S = 64; // sub-samples per cell side for curved interfaces
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
     let v: number;
-    if (p.init === 'drop' || p.init === 'collide') {
+    if (p.init === 'drop' || p.init === 'collide' || p.init === 'pair') {
       // circular drop of wax, radius dropR, centred at (dropX·L, dropY·Hs), the middle by default;
       // 'collide': two of them on the centre line, 3 radii above and below the middle (4 radii of liquid
-      // between them), so they meet within seconds whatever the container's height
-      const R = p.dropR, cx = (p.dropX ?? 0.5) * L;
-      const cys = p.init === 'collide' ? [0.5 * Hs - 3 * R, 0.5 * Hs + 3 * R] : [(p.dropY ?? 0.5) * Hs];
+      // between them), so they meet within seconds whatever the container's height;
+      // 'pair': two of them side by side in the middle, pairGap cells of liquid between them
+      const R = p.dropR, off = R + 0.5 * (p.pairGap ?? 6) * h;
+      const centres: [number, number][] = p.init === 'collide' ? [[0.5 * L, 0.5 * Hs - 3 * R], [0.5 * L, 0.5 * Hs + 3 * R]]
+        : p.init === 'pair' ? [[0.5 * L - off, 0.5 * Hs], [0.5 * L + off, 0.5 * Hs]] : [[(p.dropX ?? 0.5) * L, (p.dropY ?? 0.5) * Hs]];
       // only cells the circle's edge crosses are sub-sampled (S² points each); the rest are 0 or 1
-      const xc = (i + 0.5) * h, yc = (j + 0.5) * h, d = Math.min(...cys.map(cy => Math.hypot(xc - cx, yc - cy)));
+      const xc = (i + 0.5) * h, yc = (j + 0.5) * h, d = Math.min(...centres.map(([cx, cy]) => Math.hypot(xc - cx, yc - cy)));
       if (d >= R + h) v = 0;
       else if (d <= R - h) v = 1;
       else {
         let inside = 0;
         for (let a = 0; a < S; a++) for (let b = 0; b < S; b++) {
           const x = (i + (a + 0.5) / S) * h, y = (j + (b + 0.5) / S) * h;
-          if (cys.some(cy => (x - cx) ** 2 + (y - cy) ** 2 < R * R)) inside++;
+          if (centres.some(([cx, cy]) => (x - cx) ** 2 + (y - cy) ** 2 < R * R)) inside++;
         }
         v = inside / (S * S);
       }
