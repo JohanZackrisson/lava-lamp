@@ -6,7 +6,7 @@ import { nextTick, reactive, watch } from 'vue';
 import { DEFAULTS, WebGLSim, WebGPUSim, captureState, crossoverTemperature, waxDensityForCrossover, gridLayout, heatInput, parseSettings, parseState, serializeSettings, serializeState, timeStepLimits, warmEquilibrium, type LampSettings, type Solver, type SimParams, type ViewMode } from './sim';
 import type { BlobCounts } from './sim/blobs';
 
-export type PresetName = 'warm' | 'layers' | 'fast' | 'collide' | 'pair' | 'loaded';
+export type PresetName = 'warm' | 'layers' | 'fast' | 'collide' | 'loaded';
 
 /**
  * Starting states:
@@ -26,9 +26,6 @@ export type PresetName = 'warm' | 'layers' | 'fast' | 'collide' | 'pair' | 'load
  *         and cooling off: the lower one 2 °C warmer rises, the upper one 2 °C cooler sinks, and
  *         they meet in the middle. Shows the film drainage time and surfactant at work. The wax
          melts at 35–42 °C, so the cool blob is liquid, not set, and sinks.
- *   pair: a test of the small-body surface tension: two drops 1.25 mm in radius side by side, 6 cells
- *         of liquid apart, gravity and heat off, everything at one temperature. Nothing should move
- *         (with the small-body test made per cell, they pushed each other apart at 20 mm/s).
  *   loaded: the settings file loaded last.
  */
 export const PRESETS: Record<PresetName, { label: string; settings?: Partial<PresetSettings>; params?: Partial<PresetParams>; file?: LampSettings }> = {
@@ -44,10 +41,6 @@ export const PRESETS: Record<PresetName, { label: string; settings?: Partial<Pre
     label: 'Two blobs collide', settings: { lampPower: 0, hWall: 0, hCap: 0, hFan: 0 },
     params: { Tsolid: 35, Tliquid: 42 },   // both blobs fully molten: the cool one (48.4 °C) sinks freely
   },
-  pair: {
-    label: 'Test: two small drops side by side', settings: { lampPower: 0, hWall: 0, hCap: 0, hFan: 0 },
-    params: { g: 0 },
-  },
   loaded: { label: 'Loaded settings file' },
 };
 
@@ -55,8 +48,8 @@ export const PRESETS: Record<PresetName, { label: string; settings?: Partial<Pre
 type PresetSettings = Pick<SimParams, 'thermalSpeedup' | 'realConduction' | 'initLevel' | 'hWall' | 'hCap' | 'hFan' | 'lampPower' | 'heatZone' | 'coolZone' | 'coolWhole'>;
 
 /** Parameters without a control that a preset may change; the others use the defaults. */
-type PresetParams = Pick<SimParams, 'Tsolid' | 'Tliquid' | 'g'>;
-const presetParams = (): PresetParams => ({ Tsolid: DEFAULTS.Tsolid, Tliquid: DEFAULTS.Tliquid, g: DEFAULTS.g, ...PRESETS[settings.preset].params });
+type PresetParams = Pick<SimParams, 'Tsolid' | 'Tliquid'>;
+const presetParams = (): PresetParams => ({ Tsolid: DEFAULTS.Tsolid, Tliquid: DEFAULTS.Tliquid, ...PRESETS[settings.preset].params });
 
 /** The parameters of the settings file behind the current preset, if it comes from one. */
 let fileParams: Partial<SimParams> | null = null;
@@ -153,8 +146,8 @@ function allParams(): Partial<SimParams> {
   return {
     ...DEFAULTS, ...liveParams(), ...(coarse > 0 ? { coarseCells: coarse } : {}), L: settings.L, H: settings.H, nx: settings.nx,
     ...presetParams(), ...startTemperatures(),
-    ...(settings.preset === 'collide' ? { dropR: 0.024 } : settings.preset === 'pair' ? { dropR: 0.00125, pairGap: 6 } : {}),
-    init: settings.preset === 'layers' ? 'layers' : settings.preset === 'collide' ? 'collide' : settings.preset === 'pair' ? 'pair' : 'flat', initLevel: settings.initLevel, initTilt: 0,
+    ...(settings.preset === 'collide' ? { dropR: 0.024 } : {}),
+    init: settings.preset === 'layers' ? 'layers' : settings.preset === 'collide' ? 'collide' : 'flat', initLevel: settings.initLevel, initTilt: 0,
     initWaveAmp: settings.preset === 'layers' && !settings.initWaveAmp ? -0.001 : settings.initWaveAmp, initWaveMode: 2,   // -cos(2πx/L): one crest, in the middle
   };
 }
@@ -162,7 +155,6 @@ function allParams(): Partial<SimParams> {
 /** Starting temperatures of the liquid and the wax for the chosen preset (°C). */
 function startTemperatures(): Partial<SimParams> {
   if (settings.preset === 'fast') return { Tinit: 60, TinitSlope: -50, TinitWax: undefined };   // one profile for wax and liquid
-  if (settings.preset === 'pair') return { Tinit: settings.crossover, TinitSlope: 0, TinitWax: undefined };
   if (settings.preset === 'collide') return { Tinit: settings.crossover, TinitSlope: 0, TinitWax: undefined, collideDT: 2 };
   const p = { ...DEFAULTS, ...liveParams(), ...presetParams(), L: settings.L, H: settings.H, nx: settings.nx };
   const Teq = warmEquilibrium(p, gridLayout(p).Hs);
