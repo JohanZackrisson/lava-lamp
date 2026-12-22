@@ -20,10 +20,10 @@ behaves like a real lamp.
 
 ## What it does now
 
-- **Heat.** A 30 W bulb puts half its power into the bottom tenth of the lamp. The side glass
+- **Heat.** A 40 W bulb puts half its power into the bottom tenth of the lamp. The side glass
   above the base and the metal cap lose heat to a 22 °C room, at realistic rates (no fan by
   default). The flow carries the heat and it conducts through both liquids. The panel shows where
-  the lamp settles: about 48.5 °C with the defaults.
+  the lamp settles: about 57 °C with the defaults.
 - **Buoyancy.** Each liquid gets lighter as it warms, the wax ten times faster, so the wax is
   lighter than the liquid above about 50 °C and heavier below.
 - **Melting.** The wax is set below 40 °C and fully molten at 48 °C, takes 200 J/g of latent heat
@@ -34,8 +34,9 @@ behaves like a real lamp.
   but the wax wets the bottom, which stands in for the coil. Specks and pockets too small for the
   grid are removed, with their volume kept.
 - **Presets:**
-  - *Warmed-up lamp* (the default): a pool 30% of the height, with the wax at the crossover and
-    the liquid about 2 °C under it, so the wax starts to rise at once.
+  - *Warmed-up lamp* (the default): a pool 30% of the height, with both liquids at the
+    temperature where the lamp settles, about 7 °C over the crossover, so the wax starts out
+    lighter than the liquid and rises.
   - *Wax at top and bottom*: a second layer of wax under the cap, and a temperature from 3 °C
     over the crossover at the bottom to 2 °C under it at the top, so the pool rises and the top
     layer sinks.
