@@ -13,7 +13,8 @@ const volumes = async (sim: Solver) => (await sim.readColours()).map(c => c.redu
 
 // two drops on the centre line, the lower 5 °C warmer than the liquid and the upper 5 °C cooler
 const base = { ...DEFAULTS, L: 0.1, H: 0.15, nx: 64, init: 'collide', dropR: 0.012, lampPower: 0, hCap: 0, hWall: 0, hFan: 0 } as SimParams;
-const collide: Partial<SimParams> = { ...base, Tinit: crossoverTemperature(base), collideDT: 5, filmDrainage: 1 };
+const collide: Partial<SimParams> = { ...base, Tinit: crossoverTemperature(base), collideDT: 5, filmDrainage: 1,
+  minBubble: 9 };   // the drop pinched off as they join (3 cells) is taken out, so one blob is left
 
 describe.each(engines)('$name', ({ make, available }) => {
   it.skipIf(!available)('keeps two colliding blobs apart until the film has drained, then joins them', async () => {
