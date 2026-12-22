@@ -34,9 +34,8 @@ behaves like a real lamp.
   but the wax wets the bottom, which stands in for the coil. Specks and pockets too small for the
   grid are removed, with their volume kept.
 - **Presets:**
-  - *Warmed-up lamp* (the default): a pool 30% of the height, with both liquids at the
-    temperature where the lamp settles, about 7 °C over the crossover, so the wax starts out
-    lighter than the liquid and rises.
+  - *Warmed-up lamp* (the default): a pool 30% of the height, with the wax at the crossover and
+    the liquid 2 °C under it, so the wax starts to rise at once.
   - *Wax at top and bottom*: a second layer of wax under the cap, and a temperature from 3 °C
     over the crossover at the bottom to 2 °C under it at the top, so the pool rises and the top
     layer sinks.

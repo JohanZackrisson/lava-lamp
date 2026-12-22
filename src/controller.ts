@@ -10,10 +10,9 @@ export type PresetName = 'warm' | 'layers' | 'fast' | 'collide' | 'pair' | 'load
 
 /**
  * Starting states:
- *   warm: a lamp that has been on for hours: both liquids at the temperature where the bulb's
- *         heat balances the losses to the room (warmEquilibrium). If that is below the crossover,
- *         the wax starts at the crossover and the liquid 2 °C under it, so the wax is a little
- *         lighter and lifts off at once.
+ *   warm: a warmed-up lamp: the wax at the crossover and the liquid 2 °C under it, whatever the
+ *         bulb power, so the wax is a little lighter and lifts off at once. From there the lamp
+ *         drifts to where the bulb's heat balances the losses to the room (warmEquilibrium).
  *   layers: a second wax layer under the cap, and one temperature profile for wax and liquid from
  *         3 °C over the crossover at the bottom to 2 °C under it at the top, so from the start
  *         the bottom wax rises and the top layer sinks. A small ripple on the pool breaks the symmetry.
@@ -167,9 +166,6 @@ function startTemperatures(): Partial<SimParams> {
   if (settings.preset === 'collide') return { Tinit: settings.crossover, TinitSlope: 0, TinitWax: undefined, collideDT: 2 };
   const p = { ...DEFAULTS, ...liveParams(), ...presetParams(), L: settings.L, H: settings.H, nx: settings.nx };
   const Teq = warmEquilibrium(p, gridLayout(p).Hs);
-  // the warmed-up lamp settling below the crossover: the wax at the crossover and the liquid 2 °C
-  // under it (or at the settled temperature, if warmer), so the wax is a little lighter and goes up
-  // first thing. Settling above the crossover, both start there and the wax is lighter anyway.
   const Tc = settings.crossover;
   // wax at top and bottom: one profile for wax and liquid, 3 °C over the crossover at the bottom
   // (the pool lifts off) to 2 °C under it at the top (the layer under the cap sinks), all molten
@@ -177,7 +173,9 @@ function startTemperatures(): Partial<SimParams> {
     const Hs = gridLayout(p).Hs, Tb = Tc + 3, Tt = Tc - 2;
     return { Tinit: Tb, TinitSlope: (Tt - Tb) / Hs, TinitWax: undefined };
   }
-  if (settings.preset === 'warm' && Teq < Tc) return { Tinit: Math.max(Teq, Tc - 2), TinitSlope: 0, TinitWax: Tc };
+  // the warmed-up lamp: the wax a little lighter than the liquid, so it goes up first thing. The
+  // bulb power does not move the start, only where the lamp goes from there
+  if (settings.preset === 'warm') return { Tinit: Tc - 2, TinitSlope: 0, TinitWax: Tc };
   return { Tinit: Teq, TinitSlope: 0, TinitWax: undefined };   // wax and liquid at one temperature
 }
 
