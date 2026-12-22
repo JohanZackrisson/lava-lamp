@@ -96,7 +96,7 @@ The interfacial tension pulls on the surface in proportion to its curvature.
   that would push the body as a whole is taken out. Which bodies count as small is decided per
   body: each cell first finds the extent of the wax (or liquid) connected to it, so every cell of
   a body decides alike. When this was decided per cell, two small blobs 5–10 cells apart pushed
-  each other away (the preset "Test: two small drops side by side" shows that case).
+  each other away (`tests/gpu/small-drops.test.ts` checks that case).
 
 The force is applied as balanced-force CSF (continuum surface force). It enters the momentum
 equation exactly the way the pressure gradient does, so a drop at rest stays nearly at rest:
