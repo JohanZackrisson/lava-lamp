@@ -28,7 +28,8 @@ export type PresetName = 'warm' | 'layers' | 'fast' | 'collide' | 'pair' | 'load
  *         they meet in the middle. Shows the film drainage time and surfactant at work. The wax
          melts at 35–42 °C, so the cool blob is liquid, not set, and sinks.
  *   pair: a test of the small-body surface tension: two drops 1.25 mm in radius side by side, 6 cells
- *         of liquid apart, gravity and heat off, everything at one temperature. Nothing should move.
+ *         of liquid apart, gravity and heat off, everything at one temperature. Nothing should move
+ *         (with the small-body test made per cell, they pushed each other apart at 20 mm/s).
  *   loaded: the settings file loaded last.
  */
 export const PRESETS: Record<PresetName, { label: string; settings?: Partial<PresetSettings>; params?: Partial<PresetParams>; file?: LampSettings }> = {
