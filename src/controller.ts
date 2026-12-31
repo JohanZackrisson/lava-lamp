@@ -381,6 +381,12 @@ function fitCanvas(): void {
 /** Temperatures at the ends of the heat view's colour scale (°C). */
 export const HEAT_SCALE: [number, number] = [40, 60];
 
+/**
+ * Pressure at the ends of the tension view's colour scale (Pa): that of a surface with a radius of
+ * 1 cm, about the size of a blob's end. It follows the surface tension, whose slider spans decades, so the colours stay readable.
+ */
+export const tensionScale = (): number => settings.sigma / 0.01;
+
 /** Scale so the container fits the canvas, centred. */
 function draw(s: Solver): void {
   fitCanvas();
@@ -388,7 +394,7 @@ function draw(s: Solver): void {
   const scale = Math.max((s.p.L + 2 * margin) / canvas.width, (s.Hs + 2 * margin) / canvas.height);   // metres per pixel
   s.render({
     res: [canvas.width, canvas.height], view: [-canvas.width * scale / 2, -canvas.height * scale / 2, scale],
-    mode: settings.view, wall: Math.max(3 * scale, 0.02 * s.p.L), tRange: HEAT_SCALE,
+    mode: settings.view, wall: Math.max(3 * scale, 0.02 * s.p.L), tRange: HEAT_SCALE, pRange: tensionScale(),
   });
 }
 

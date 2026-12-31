@@ -733,6 +733,19 @@ fn term(a: i32, b: i32) -> f32 {
   Ten[2 * o] = s.x; Ten[2 * o + 1] = s.y;`),
 };
 
+// the surface tension of one colour, added to S for the tension view (see the WebGL kernel)
+KERNELS.tensionView = {
+  bindings: [['grid', 'grid'], ['params', 'params'], ['variant', 'variant'], ['Fs', 'read'], ['Ks', 'read4'], ['Ts', 'read'], ['Sout', 'write4']],
+  src: CELL_AT + `
+fn sigmaAt(T: f32) -> f32 { return params.sigma * max(1.0 - params.wax3.x * (T - params.wax2.y), 0.1); }
+` + onGrid(`
+  if (c.x >= nx || c.y >= ny) { return; }
+  let o = c.x + c.y * nx; let k = Ks[o];
+  let g = 0.5 * length(vec2f(cellAt(c + vec2i(1, 0)) - cellAt(c - vec2i(1, 0)), cellAt(c + vec2i(0, 1)) - cellAt(c - vec2i(0, 1))));
+  let s = select(Sout[o], vec4f(0.0), variant.zeroGuess == 1);
+  Sout[o] = s + vec4f(g * k.y * sigmaAt(Ts[o]) * k.x, g * k.y, g, 0.0);`),
+};
+
 // ---------- pressure projection and multigrid ----------
 KERNELS.beta = {       // β on the x and y faces, one dispatch over (nx + 1) × (ny + 1)
   bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Ts', 'read'], ['BetaX', 'write'], ['BetaY', 'write']],
@@ -914,10 +927,12 @@ struct View {
   L: f32, Hs: f32, pivot: vec2f,
   nx: i32, ny: i32, mode: i32, blobs: i32,   // blobs: draw where blobs of different colours meet
   tRange: vec2f, zones: vec2f,        // ends of the heat colour scale (°C); tops of the heated zone and bottom of the cooled one (m)
+  pRange: f32, _pad0: f32, _pad1: f32, _pad2: f32,   // end of the tension view's colour scale (Pa)
 };
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> Fb: array<f32>;
-@group(0) @binding(2) var<storage, read> Ub: array<f32>;
+@group(0) @binding(2) var<storage, read> Ub: array<f32>;   // in the tension view: S (KERNELS.tensionView) instead,
+                                                           // as 8 storage buffers is all some devices allow
 @group(0) @binding(3) var<storage, read> Vb: array<f32>;
 @group(0) @binding(4) var<storage, read> Tb: array<f32>;
 @group(0) @binding(5) var<storage, read> C0b: array<f32>;
@@ -932,6 +947,8 @@ fn Vat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny)
 fn Tat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny - 1)); return Tb[q.x + q.y * view.nx]; }
 fn Cat(c: vec2i) -> vec4f { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny - 1)); let o = q.x + q.y * view.nx;
   return vec4f(C0b[o], C1b[o], C2b[o], C3b[o]); }
+fn Sat(c: vec2i) -> vec3f { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny - 1)); let o = 4 * (q.x + q.y * view.nx);
+  return vec3f(Ub[o], Ub[o + 1], Ub[o + 2]); }
 fn heatColour(t0: f32) -> vec3f {
   let t = clamp(t0, 0.0, 1.0);
   let c0 = vec3f(0.000218, 0.001651, -0.019480); let c1 = vec3f(0.106513, 0.563956, 3.932712);
@@ -987,6 +1004,19 @@ fn heatColour(t0: f32) -> vec3f {
     let iso = abs(fract((T - tr.x) / every + 0.5) - 0.5) * every / Tw;
     col = mix(col, vec3f(1.0), 0.25 * (1.0 - smoothstep(0.5, 1.5, iso)));
     col = mix(col, vec3f(0.75, 0.95, 1.0), 0.8 * max(edge, split));
+  } else if (view.mode == 4) {
+    // a band along the surface: red where the tension pushes the wax in, blue where it pulls it out
+    // (the surface within R cells, by distance, so that the band is wide enough to read its colour;
+    // 3 cells at 128 across, and fewer on a coarser grid, where they are larger)
+    let R = clamp(3.0 * f32(view.nx) / 128.0, 1.5, 3.0);
+    var s = vec3f(0.0);
+    for (var dy = -2; dy <= 3; dy++) { for (var dx = -2; dx <= 3; dx++) {
+      let k = i + vec2i(dx, dy); let r = q - vec2f(k);
+      if (all(k >= vec2i(0)) && k.x < view.nx && k.y < view.ny) { s += max(1.0 - dot(r, r) / (R * R), 0.0) * Sat(k); }
+    } }
+    let t = clamp(s.x / max(s.y, 1e-9) / view.pRange, -1.0, 1.0);
+    let m = mix(vec3f(0.38, 0.38, 0.42), select(vec3f(0.2, 0.75, 1.0), vec3f(1.0, 0.35, 0.2), t > 0.0), sqrt(abs(t)));
+    col = mix(mix(vec3f(0.05, 0.05, 0.07), col, 0.18), m, smoothstep(0.1 * R, 0.4 * R, s.z));
   } else if (view.mode > 0) {
     let k = vec2i(floor(b / h + 0.5));
     let vort = ((Vat(k) - Vat(k - vec2i(1, 0))) - (Uat(k) - Uat(k - vec2i(0, 1)))) / h;

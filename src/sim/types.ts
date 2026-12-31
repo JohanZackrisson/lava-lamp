@@ -18,8 +18,8 @@ export interface SimStats {
   Tmax: number; Tmin: number;
 }
 
-/** 0: liquids, 1: vorticity overlay, 2: speed overlay, 3: temperature */
-export type ViewMode = 0 | 1 | 2 | 3;
+/** 0: liquids, 1: vorticity overlay, 2: speed overlay, 3: temperature, 4: surface tension */
+export type ViewMode = 0 | 1 | 2 | 3 | 4;
 
 export interface RenderView {
   /** canvas size in pixels */
@@ -31,10 +31,13 @@ export interface RenderView {
   wall: number;
   /** temperatures at the cold and hot ends of the heat colour scale (°C) */
   tRange: [number, number];
+  /** surface tension pressure at the ends of the tension view's colour scale (± Pa) */
+  pRange: number;
 }
 
-export type FieldName = 'F' | 'U' | 'V' | 'P' | 'K' | 'T';
-/** rgba: all four channels where a field has them (K; T: T, D = T_wax - T_water, -, -) */
+/** S: the surface tension for the tension view, worked out when it is read (see KERNELS.tensionView) */
+export type FieldName = 'F' | 'U' | 'V' | 'P' | 'K' | 'T' | 'S';
+/** rgba: all four channels where a field has them (K; S; T: T, D = T_wax - T_water, -, -) */
 export interface Field { data: Float32Array; w: number; h: number; rgba: Float32Array | null }
 
 export interface PhaseTiming { ms: number; passes: number }

@@ -42,6 +42,8 @@ interface BindGroups {
   /** blobs: per colour its sweeps, copy back, curvature and tension (first colour / later ones) */
   colours: { sweep: Record<'first' | 'second', Record<'x' | 'y', Bound>>; copy: Bound; bodiesInit: Bound; curvature: Bound; curvatureFill: Bound; tension: Bound[] }[];
   sumColours: Bound;
+  /** tension view: the wax as one field, then each colour (as the first / a later one) */
+  tensionView: { bodiesInit: Bound; curvature: Bound; curvatureFill: Bound; add: Bound[] }[];
   momentumBlobs: Bound[][];
   stats: Bound; reduce: Bound[];
   heatStats: Bound; heatReduce: Bound[];
@@ -89,6 +91,8 @@ export class WebGPUSim implements Solver {
   /** blobs: the wax's colours C[k] ([0] current, [1], [2] after the sweeps), and their summed tension on the faces */
   C: GPUBuffer[][] = [];
   Ten!: GPUBuffer;
+  /** the surface tension for the tension view, see KERNELS.tensionView */
+  S!: GPUBuffer;
   blobs!: BlobTracker;
   /** removes pockets and specks too small for the grid (inclusions.ts), in the same rounds */
   private inclusions!: InclusionRemover;
@@ -119,7 +123,8 @@ export class WebGPUSim implements Solver {
   private format: GPUTextureFormat = 'bgra8unorm';
   private renderPipeline: GPURenderPipeline | null = null;
   private viewUniform: GPUBuffer | null = null;
-  private renderBindGroup: GPUBindGroup | null = null;
+  /** for the tension view, and for the others */
+  private renderBindGroups: { tension: GPUBindGroup; other: GPUBindGroup } | null = null;
 
   /** Creates the device, and configures the canvas for drawing if one is given. */
   static async create(opts: Partial<SimParams> = {}, canvas: HTMLCanvasElement | null = null): Promise<WebGPUSim> {
@@ -184,6 +189,7 @@ export class WebGPUSim implements Solver {
     this.R = [B(nx * ny * 4), B(nx * ny * 4)];
     this.C = Array.from({ length: BLOB_COLOURS }, () => [B(nx * ny), B(nx * ny), B(nx * ny)]);
     this.Ten = B(2 * (nx + 1) * (ny + 1));
+    this.S = B(nx * ny * 4);
     this.blobs = new BlobTracker(nx, ny);
     this.inclusions = new InclusionRemover(nx, ny);
     this.P = B(nx * ny);
@@ -323,6 +329,13 @@ export class WebGPUSim implements Solver {
             this.bind('tension', { grid, params, variant, Cs: Ck[2], Ks: this.K, Ts: this.T[1], Ten: this.Ten })),
         };
       }),
+      tensionView: [F, ...this.C].map(Ck => ({
+        bodiesInit: this.bind('bodiesInit', { grid, Fs: Ck[0], Ft: F[0], Rout: this.R[0] }),
+        curvature: this.bind('curvature', { grid, params, Fs: Ck[0], Rs: this.R[SMALL_BODY % 2], Kout: this.Kraw }),
+        curvatureFill: this.bind('curvatureFill', { grid, Kin: this.Kraw, Fs: Ck[0], Kout: this.K }),
+        add: [this.variants.redZero, this.variants.red].map(variant =>
+          this.bind('tensionView', { grid, params, variant, Fs: Ck[0], Ks: this.K, Ts: T[0], Sout: this.S })),
+      })),
       sumColours: this.bind('sumColours', { grid, C0: this.C[0][2], C1: this.C[1][2], C2: this.C[2][2], C3: this.C[3][2], Fout: F[2] }),
       momentumBlobs: [0, 1].map(k => {
         const [Ueval, Veval] = k ? [U[2], V[2]] : [U[0], V[0]];
@@ -597,9 +610,14 @@ export class WebGPUSim implements Solver {
 
   /** Buffers are padded to 16 bytes, so data may be slightly longer than w·h. */
   async readField(name: FieldName): Promise<Field> {
-    const data = await this.readBuffer({ F: this.F[0], U: this.U[0], V: this.V[0], P: this.P, K: this.K, T: this.T[0] }[name]);
+    if (name === 'S') {
+      const enc = this.dev.createCommandEncoder();
+      this.encodeTensionView(enc);
+      this.dev.queue.submit([enc.finish()]);
+    }
+    const data = await this.readBuffer({ F: this.F[0], U: this.U[0], V: this.V[0], P: this.P, K: this.K, T: this.T[0], S: this.S }[name]);
     const w = name === 'U' ? this.nx + 1 : this.nx, h = name === 'V' ? this.ny + 1 : this.ny;
-    if (name !== 'T') return { data, w, h, rgba: name === 'K' ? data : null };
+    if (name !== 'T') return { data, w, h, rgba: name === 'K' || name === 'S' ? data : null };
     // T with the rest of the heat state, laid out as the WebGL texture: (T, D, -, -)
     const H = await this.readBuffer(this.H[0]), n = w * h, rgba = new Float32Array(4 * n);
     for (let q = 0; q < n; q++) { rgba[4 * q] = data[q]; rgba[4 * q + 1] = H[4 * q]; }
@@ -673,11 +691,26 @@ export class WebGPUSim implements Solver {
         primitive: { topology: 'triangle-list' },
       });
     }
-    this.viewUniform = this.buffer(20, UNIFORM());
-    this.renderBindGroup = this.dev.createBindGroup({
-      layout: this.renderPipeline.getBindGroupLayout(0),
-      entries: [this.viewUniform, this.F[0], this.U[0], this.V[0], this.T[0], ...this.C.map(c => c[0])].map((buffer, i) => ({ binding: i, resource: { buffer } })),
+    this.viewUniform = this.buffer(24, UNIFORM());
+    const layout = this.renderPipeline.getBindGroupLayout(0), group = (U: GPUBuffer) => this.dev.createBindGroup({
+      layout,
+      entries: [this.viewUniform!, this.F[0], U, this.V[0], this.T[0], ...this.C.map(c => c[0])].map((buffer, i) => ({ binding: i, resource: { buffer } })),
     });
+    this.renderBindGroups = { tension: group(this.S), other: group(this.U[0]) };
+  }
+
+  /** The surface tension as it is now into S, for the tension view. Besides S it writes only what every step works out afresh. */
+  private encodeTensionView(enc: GPUCommandEncoder): void {
+    this.writeParams(this.dtLast);   // the tension may have been changed since the last step
+    const { nx, ny } = this, [whole, ...colours] = this.bg.tensionView;
+    const parts = this.blobsOn && this.coloursLive ? colours.filter((_, k) => this.blobs.active[k]) : [whole];
+    if (!parts.length) { enc.clearBuffer(this.S); return; }
+    const pass = enc.beginComputePass();
+    parts.forEach((b, n) => {
+      this.encodeBodies(pass, b.bodiesInit);
+      for (const d of [b.curvature, b.curvatureFill, b.add[n ? 1 : 0]]) this.dispatch(pass, d, nx, ny);
+    });
+    pass.end();
   }
 
   /** Layout of struct View in RENDER_WGSL. */
@@ -687,8 +720,10 @@ export class WebGPUSim implements Solver {
     this.dev.queue.writeBuffer(this.viewUniform!, 0, packUniform([
       f(o.res[0]), f(o.res[1]), f(o.view[0]), f(o.view[1]), f(o.view[2]), f(0), f(0), f(o.wall),
       f(p.L), f(this.Hs), f(p.L / 2), f(this.Hs / 2), this.nx, this.ny, o.mode, this.blobsOn && this.coloursLive ? 1 : 0,
-      f(o.tRange[0]), f(o.tRange[1]), f(heatZoneFraction(p) * this.Hs), f((1 - p.coolZone) * this.Hs)]));
+      f(o.tRange[0]), f(o.tRange[1]), f(heatZoneFraction(p) * this.Hs), f((1 - p.coolZone) * this.Hs),
+      f(o.pRange), f(0), f(0), f(0)]));
     const enc = this.dev.createCommandEncoder();
+    if (o.mode === 4) this.encodeTensionView(enc);
     const rp = enc.beginRenderPass({
       colorAttachments: [{
         view: this.context.getCurrentTexture().createView(),
@@ -696,7 +731,7 @@ export class WebGPUSim implements Solver {
       }],
     });
     rp.setPipeline(this.renderPipeline);
-    rp.setBindGroup(0, this.renderBindGroup);
+    rp.setBindGroup(0, this.renderBindGroups![o.mode === 4 ? 'tension' : 'other']);
     rp.draw(3);
     rp.end();
     this.dev.queue.submit([enc.finish()]);

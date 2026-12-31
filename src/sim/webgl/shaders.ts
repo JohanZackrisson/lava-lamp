@@ -711,6 +711,21 @@ void main(){
   o = s;
 }`;
 
+// For the tension view: the pressure σ(T)·κ with which the tension of one colour (or of the wax as one
+// field) squeezes it, Pa, averaged over the colours meeting in a cell: r = Σ w·σκ, g = Σ w, with
+// w = |∇C| times the curvature's weight; b = Σ |∇C|·h, how much interface the cell holds.
+// Positive where the wax bulges (it is pushed inwards), negative where it is hollow.
+SHADERS.tensionView = HEADER + `
+uniform sampler2D tC, tK, tT, tS; uniform int accumulate;
+uniform float sigma, sigSlope, Tmu;
+float sigmaAt(float T){ return sigma*max(1.0 - sigSlope*(T - Tmu), 0.1); }
+void main(){
+  ivec2 c = ivec2(gl_FragCoord.xy);
+  vec4 s = accumulate == 1 ? texelFetch(tS,c,0) : vec4(0), k = texelFetch(tK,c,0);
+  float g = 0.5*length(vec2(cellAt(tC,c+ivec2(1,0)) - cellAt(tC,c-ivec2(1,0)), cellAt(tC,c+ivec2(0,1)) - cellAt(tC,c-ivec2(0,1))));
+  o = s + vec4(g*k.y*sigmaAt(texelFetch(tT,c,0).r)*k.x, g*k.y, g, 0);
+}`;
+
 // ---------- pressure projection and multigrid ----------
 // Solve  div( (1/ρ) grad φ ) = div u*  with the face coefficients β = 1/ρ, then u = u* - β grad φ.
 
@@ -847,10 +862,11 @@ uniform sampler2D tIn; void main(){ o = texelFetch(tIn, ivec2(gl_FragCoord.xy), 
 // ---------- drawing ----------
 // Draws the container: each pixel is mapped into container coordinates, F is sampled
 // bilinearly and the interface is anti-aliased over about one pixel.
-// mode 0: liquids; 1: vorticity overlay; 2: speed overlay.
+// mode 0: liquids; 1: vorticity overlay; 2: speed overlay; 3: temperature; 4: surface tension.
 SHADERS.render = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform sampler2D tF, tU, tV, tT; uniform ivec2 N; uniform float h, L, Hs;
+uniform sampler2D tS; uniform float pRange;   // surface tension (tensionView) and the end of its colour scale (Pa)
 uniform sampler2D tC0, tC1, tC2, tC3; uniform int blobs;   // the wax's colours (blobs.ts), when in use
 uniform vec2 tRange;                    // temperatures at the two ends of the heat colour scale (°C)
 uniform vec2 res; uniform vec4 view;    // view = (x0, y0, metres per pixel, -)
@@ -922,6 +938,19 @@ void main(){
     float iso = abs(fract((T - tRange.x)/every + 0.5) - 0.5)*every/max(fwidth(T), 1e-6);
     col = mix(col, vec3(1.0), 0.25*(1.0 - smoothstep(0.5, 1.5, iso)));
     col = mix(col, vec3(0.75,0.95,1.0), 0.8*max(edge, split));
+  } else if (mode == 4) {
+    // a band along the surface: red where the tension pushes the wax in, blue where it pulls it out
+    // (the surface within R cells, by distance, so that the band is wide enough to read its colour;
+    // 3 cells at 128 across, and fewer on a coarser grid, where they are larger)
+    float R = clamp(3.0*float(N.x)/128.0, 1.5, 3.0);
+    vec2 q = b/h - 0.5; ivec2 i0 = ivec2(floor(q)); vec3 s = vec3(0);
+    for (int dy=-2; dy<=3; dy++) for (int dx=-2; dx<=3; dx++) {
+      ivec2 k = i0 + ivec2(dx,dy); vec2 r = q - vec2(k);
+      if (all(greaterThanEqual(k, ivec2(0))) && all(lessThan(k, N))) s += max(1.0 - dot(r,r)/(R*R), 0.0)*texelFetch(tS,k,0).rgb;
+    }
+    float t = clamp(s.r/max(s.g, 1e-9)/pRange, -1.0, 1.0);
+    vec3 m = mix(vec3(0.38,0.38,0.42), t > 0.0 ? vec3(1.0,0.35,0.2) : vec3(0.2,0.75,1.0), sqrt(abs(t)));
+    col = mix(mix(vec3(0.05,0.05,0.07), col, 0.18), m, smoothstep(0.1*R, 0.4*R, s.b));
   } else if (mode > 0) {
     ivec2 k = ivec2(floor(b/h + 0.5));
     float vort = ((V(k) - V(k-ivec2(1,0))) - (U(k) - U(k-ivec2(0,1))))/h;

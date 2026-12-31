@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The simulation canvas, the full-screen button and the read-outs underneath.
 import { computed, onMounted, ref } from 'vue';
-import { HEAT_SCALE, hud, settings, start } from '../controller';
+import { HEAT_SCALE, hud, settings, start, tensionScale } from '../controller';
 import { useFullScreen } from '../composables/useFullScreen';
 
 const stage = ref<HTMLElement | null>(null);
@@ -11,6 +11,7 @@ const fullLabel = computed(() => isFull.value ? 'Exit full screen' : 'Full scree
 
 onMounted(() => { start(() => canvas.value!).catch(e => console.error(e)); });
 
+const pressure = computed(() => Number(tensionScale().toPrecision(2)));
 const exp = (x: number) => x.toExponential(1);
 </script>
 
@@ -20,6 +21,10 @@ const exp = (x: number) => x.toExponential(1);
     <div v-if="hud.error" class="error">{{ hud.error }}</div>
     <div v-if="settings.view === 3" class="legend" aria-label="Heat colour scale">
       <span>{{ HEAT_SCALE[0] }} °C</span><i></i><span>{{ HEAT_SCALE[1] }} °C</span>
+    </div>
+    <div v-if="settings.view === 4" class="legend" aria-label="Surface tension colour scale"
+      title="Pressure from the surface tension: red bulges are pushed inwards, blue hollows are pulled outwards">
+      <span>out {{ pressure }} Pa</span><i class="tension"></i><span>in {{ pressure }} Pa</span>
     </div>
     <div id="stagebtns">
       <button id="fs" title="Full screen (F)" @click="toggle">{{ fullLabel }}</button>

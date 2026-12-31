@@ -66,6 +66,8 @@ export class WebGLSim implements Solver {
    *  the sum of their surface tensions on the faces (ping-pong) */
   C: Texture[][] = [];
   Ten: Texture[] = [];
+  /** the surface tension for the tension view (ping-pong), see SHADERS.tensionView */
+  S: Texture[] = [];
   blobs!: BlobTracker;
   /** removes pockets and specks too small for the grid (inclusions.ts), in the same rounds */
   private inclusions!: InclusionRemover;
@@ -112,6 +114,7 @@ export class WebGLSim implements Solver {
     for (const t of this.C.flat()) k.clear(t);
     this.blobs = new BlobTracker(nx, ny);
     this.inclusions = new InclusionRemover(nx, ny);
+    this.S = [tex(nx, ny, 'RGBA'), tex(nx, ny, 'RGBA')];
     this.K = tex(nx, ny, 'RGBA');
     this.Kraw = tex(nx, ny, 'RGBA');
     this.R = [tex(nx, ny, 'RGBA'), tex(nx, ny, 'RGBA')];
@@ -156,7 +159,7 @@ export class WebGLSim implements Solver {
   private freeTextures(): void {
     const all = [...this.F, ...this.T, ...this.U, ...this.V, ...this.P, ...this.reduction, ...this.heatReduction,
       ...this.levels.flatMap(L => [...L.phi, L.rhs, L.bx, L.by])];
-    if (this.K) all.push(this.K, this.Kraw, ...this.R, this.flux.x, this.flux.y, ...this.C.flat(), ...this.Ten);
+    if (this.K) all.push(this.K, this.Kraw, ...this.R, this.flux.x, this.flux.y, ...this.C.flat(), ...this.Ten, ...this.S);
     for (const t of all) this.k.deleteTexture(t);
   }
 
@@ -312,6 +315,19 @@ export class WebGLSim implements Solver {
     if (first) k.clear(this.Ten[0]);
   }
 
+  /** The surface tension as it is now into S[0], for the tension view. Besides S it writes only what every step works out afresh. */
+  private tensionView(): void {
+    const k = this.k, p = this.p, colours = this.blobsOn && this.coloursLive;
+    const parts = colours ? this.C.filter((_, c) => this.blobs.active[c]).map(Ck => Ck[0]) : [this.F[0]];
+    parts.forEach((C, n) => {
+      this.curvature(C, this.F[0]);
+      k.run('tensionView', this.S[1], { N: this.gridSize, h: this.h, tC: C, tK: this.K, tT: this.T[0], tS: this.S[0], accumulate: n ? 1 : 0,
+        sigma: p.sigma, sigSlope: p.sigmaSlope, Tmu: p.Tmu });
+      this.S.reverse();
+    });
+    if (!parts.length) k.clear(this.S[0]);
+  }
+
   /**
    * Carry the heat with the flow (two sweeps T[0] → T[1] → T[2]), then conduct into T[1] and make
    * it current. With the wax moving, each liquid's heat goes with that liquid (heatPhase); with the
@@ -465,7 +481,8 @@ export class WebGLSim implements Solver {
 
   /** Read a field back to the CPU (first channel; all four in rgba). */
   readField(name: FieldName): Field {
-    const X = { F: this.F[0], U: this.U[0], V: this.V[0], P: this.P[0], K: this.K, T: this.T[0] }[name];
+    if (name === 'S') this.tensionView();
+    const X = { F: this.F[0], U: this.U[0], V: this.V[0], P: this.P[0], K: this.K, T: this.T[0], S: this.S[0] }[name];
     const rgba = this.k.read(X), data = new Float32Array(X.w * X.h);
     for (let i = 0; i < data.length; i++) data[i] = rgba[4 * i];
     return { data, w: X.w, h: X.h, rgba };
@@ -474,8 +491,9 @@ export class WebGLSim implements Solver {
   // ---------- drawing ----------
 
   render(o: RenderView): void {
+    if (o.mode === 4) this.tensionView();
     this.k.run('render', null, {
-      tF: this.F[0], tU: this.U[0], tV: this.V[0], tT: this.T[0], tRange: o.tRange, N: this.gridSize, h: this.h, L: this.p.L, Hs: this.Hs,
+      tF: this.F[0], tU: this.U[0], tV: this.V[0], tT: this.T[0], tRange: o.tRange, tS: this.S[0], pRange: o.pRange, N: this.gridSize, h: this.h, L: this.p.L, Hs: this.Hs,
       res: o.res, view: [...o.view, 0], X: 0, th: 0, pivot: [this.p.L / 2, this.Hs / 2], mode: o.mode, wall: o.wall,
       zones: [heatZoneFraction(this.p) * this.Hs, (1 - this.p.coolZone) * this.Hs],
       blobs: this.blobsOn && this.coloursLive ? 1 : 0, tC0: this.C[0][0], tC1: this.C[1][0], tC2: this.C[2][0], tC3: this.C[3][0],
