@@ -146,8 +146,19 @@ bookkeeping:
 - **Pieces:** each colour is split into connected pieces.
 - **Recolouring:** a piece that would touch another piece of its own colour gets a colour none of
   its neighbours have.
-- **Contacts:** pieces of different colours that touch start a timer. Once the contact has lasted
-  the film drainage time, they merge.
+- **Films:** where pieces of different colours touch there is a film of liquid, and each cell of it
+  keeps how far it has drained. The thinnest quarter of the film drains through in the film
+  drainage time, the rest slower by the square of its thickness. The film moves with the flow, and
+  where the blobs part it refills over about a second.
+- **Breaking:** the film breaks where it first drains through. The opening spreads along it from
+  there at the Taylor–Culick speed, sqrt(2σ/(ρ·d)), for a film d = 1.5 cells thick. In the opened
+  part the surface tension comes from the wax as a whole, so the seam between the two colours
+  pulls on nothing, while the rest of the film still holds. When all of it has opened, the
+  smaller piece takes the larger one's colour.
+- **The liquid in the film:** a real film is under a micrometre thick when it breaks and holds next
+  to nothing. The grid's is a good part of a cell thick, and would be left in the wax as a row
+  of bubbles. So as the opening passes, its cells fill with wax taken evenly off the outside of
+  the same blob: volumes are kept, and the liquid ends up outside.
 - **What sets the time:** the drainage time grows with the water's viscosity, with weaker tension,
   with a colder, stiffer wax skin, and with the surfactant setting.
 - **Short contacts:** if the blobs part before the time is up, they have bounced.

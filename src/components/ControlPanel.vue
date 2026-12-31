@@ -161,6 +161,11 @@ function copyProfile() {
           stiffens the surfaces so the film drains slower: 0 = clean (blobs merge quickly), 1 =
           strongly stabilised (they mostly bounce). At 0 s the wax is one field and joins on contact.
         </p>
+        <label class="check"><input v-model="settings.filmSpreads" type="checkbox"> Film opens from its thinnest spot</label>
+        <p class="note">
+          Each spot of the film drains by itself. Where it first drains through it breaks, and the
+          opening spreads along it from there. Off, the whole film opens at once. The Blobs view shows both.
+        </p>
         <RangeControl v-model="settings.minBubble" label="Smallest bubble kept" :min="0" :max="36" :step="1" :format="v => v ? v + ' cells' : 'off (keep all)'" />
         <p class="note">
           Pockets of liquid trapped inside the wax, and specks of wax in the liquid, smaller than this

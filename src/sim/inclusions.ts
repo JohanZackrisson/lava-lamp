@@ -80,7 +80,7 @@ export class InclusionRemover {
           c[q] += gap; add += gap; F[q] = 1;
           if (Tn && inPocket.has(q)) T[q] = Tsum / Tn;
         }
-        this.spread(C, colour, surface, -add);
+        spread(this.nx, C, colour, surface, -add);
         this.counts.bubbles++;
         changed = true;
       }
@@ -108,7 +108,7 @@ export class InclusionRemover {
         let v = 0, d = 0, most = -1;
         C.forEach(c => { for (const q of [...inSpeck, ...ring]) if (inSpeck.has(q) || (F[q] <= EDGE && c[q] > 0)) { v += c[q]; c[q] = 0; } });
         C.forEach((c, k) => { let m = 0; for (const q of body) m += c[q]; if (m > most) { most = m; d = k; } });
-        if (v > 0) this.spread(C, d, this.surface(body.filter(q => C[d][q] > EDGE), C[d], Fb, 1), v);
+        if (v > 0) spread(this.nx, C, d, this.surface(body.filter(q => C[d][q] > EDGE), C[d], Fb, 1), v);
         if (Tn) for (const q of inSpeck) T[q] = Tsum / Tn;
         this.counts.specks++;
         changed = true;
@@ -135,48 +135,6 @@ export class InclusionRemover {
       }
     }
     return [...out];
-  }
-
-  /**
-   * Adds v (or takes it off, v < 0) to field k evenly over the cells, keeping each between 0 and
-   * the room the other colours leave (so blobs are not pushed into each other). What does not
-   * fit (the cells filled up or emptied) goes to the next layer of cells (4 neighbours) that can
-   * still take it: outward when adding, inward when taking off; if it still does not fit, the
-   * room the other colours leave is ignored.
-   */
-  private spread(C: Float32Array[], k: number, cells: number[], v: number, shared = true): void {
-    const { nx, ny } = this, seen = new Set(cells), c = C[k];
-    const room = (q: number) => {
-      if (!shared) return 1;
-      let o = 0; for (let m = 0; m < C.length; m++) if (m !== k) o += C[m][q];
-      return Math.max(0, 1 - o);
-    };
-    let left = v, layer = cells;
-    for (let grow = 0; grow < 64 && Math.abs(left) > 1e-6 && layer.length; grow++) {
-      let open = layer;
-      for (let round = 0; round < 20 && Math.abs(left) > 1e-6 && open.length; round++) {
-        const each = left / open.length, next: number[] = [];
-        for (const q of open) {
-          const was = c[q], top = Math.max(was, room(q));
-          c[q] = Math.min(top, Math.max(0, was + each));
-          left -= c[q] - was;
-          if (c[q] > 0 && c[q] < top) next.push(q);
-        }
-        open = next;
-      }
-      const out: number[] = [];
-      for (const q of layer) {
-        const i = q % nx, j = (q - i) / nx;
-        for (const [a, b] of [[i - 1, j], [i + 1, j], [i, j - 1], [i, j + 1]]) {
-          if (a < 0 || b < 0 || a >= nx || b >= ny) continue;
-          const r = a + b * nx;
-          if (!seen.has(r) && (left > 0 ? c[r] < room(r) : c[r] > 0)) { seen.add(r); out.push(r); }
-        }
-      }
-      layer = out;
-    }
-    // no room left beside the other colours: rather overlap them than lose wax
-    if (Math.abs(left) > 1e-6 && shared) this.spread(C, k, cells, left, false);
   }
 
   /** 8-connected pieces where inside(q), with their volume (Σ amount) and whether they touch a wall. */
@@ -247,4 +205,46 @@ export class InclusionRemover {
     for (const [k, m] of count) if (m > most) { most = m; best = k; }
     return best;
   }
+}
+
+/**
+ * Adds v (or takes it off, v < 0) to field k evenly over the cells, keeping each between 0 and
+ * the room the other colours leave (so blobs are not pushed into each other). What does not
+ * fit (the cells filled up or emptied) goes to the next layer of cells (4 neighbours) that can
+ * still take it: outward when adding, inward when taking off; if it still does not fit, the
+ * room the other colours leave is ignored.
+ */
+export function spread(nx: number, C: Float32Array[], k: number, cells: number[], v: number, shared = true): void {
+  const seen = new Set(cells), c = C[k], ny = c.length / nx;
+  const room = (q: number) => {
+    if (!shared) return 1;
+    let o = 0; for (let m = 0; m < C.length; m++) if (m !== k) o += C[m][q];
+    return Math.max(0, 1 - o);
+  };
+  let left = v, layer = cells;
+  for (let grow = 0; grow < 64 && Math.abs(left) > 1e-6 && layer.length; grow++) {
+    let open = layer;
+    for (let round = 0; round < 20 && Math.abs(left) > 1e-6 && open.length; round++) {
+      const each = left / open.length, next: number[] = [];
+      for (const q of open) {
+        const was = c[q], top = Math.max(was, room(q));
+        c[q] = Math.min(top, Math.max(0, was + each));
+        left -= c[q] - was;
+        if (c[q] > 0 && c[q] < top) next.push(q);
+      }
+      open = next;
+    }
+    const out: number[] = [];
+    for (const q of layer) {
+      const i = q % nx, j = (q - i) / nx;
+      for (const [a, b] of [[i - 1, j], [i + 1, j], [i, j - 1], [i, j + 1]]) {
+        if (a < 0 || b < 0 || a >= nx || b >= ny) continue;
+        const r = a + b * nx;
+        if (!seen.has(r) && (left > 0 ? c[r] < room(r) : c[r] > 0)) { seen.add(r); out.push(r); }
+      }
+    }
+    layer = out;
+  }
+  // no room left beside the other colours: rather overlap them than lose wax
+  if (Math.abs(left) > 1e-6 && shared) spread(nx, C, k, cells, left, false);
 }

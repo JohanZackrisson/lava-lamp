@@ -45,11 +45,12 @@ describe('blob bookkeeping', () => {
     // what the blob view shows
     expect(t.films).toHaveLength(1);
     expect(t.films[0].colours).toEqual([0, 1]);
-    expect(t.drained()[0]).toBeCloseTo(0.9, 6);
-    expect(t.drained().slice(1)).toEqual([-1, -1, -1, -1, -1]);
     expect(t.perColour).toEqual([1, 1, 0, 0]);
-    t.update(C, warm, p, 0.1, 1);                     // 1 s of contact
-    expect(t.counts.merges).toBe(1);
+    t.update(C, warm, p, 0.1, 1);                     // 1 s of contact: it breaks, and opens within a round or two
+    expect(t.openings).toHaveLength(1);
+    expect(t.counts.merges).toBe(0);
+    for (let k = 0; k < 2; k++) t.update(C, warm, p, 0.1, 1);
+    expect(t.counts).toMatchObject({ merges: 1, bounces: 0 });
     expect(t.films).toHaveLength(0);
     expect(t.perColour.reduce((a, b) => a + b)).toBe(1);
     expect(colourOf(C, 12, 20)).toBe(colourOf(C, 24, 20));
@@ -62,6 +63,59 @@ describe('blob bookkeeping', () => {
     D[1].fill(0); disc(D, 1, 30, 20, 6);              // moved apart
     u.update(D, warm, p, 0.1, 1);
     expect(u.counts).toMatchObject({ bounces: 1, merges: 0, contacts: 0 });
+  });
+
+  it('drains the film fastest where the blobs are closest and warmest, and opens it from there', () => {
+    const p = { ...DEFAULTS, filmDrainage: 1, surfactant: 0, filmOpening: 0.2 };
+    // two slabs with a flat film between rows 19 and 20, warmer to the right
+    const slabs = () => {
+      const C = fields();
+      for (let j = 6; j < 34; j++) for (let i = 4; i < 36; i++) C[j < 20 ? 0 : 1][i + j * nx] = j === 19 || j === 20 ? 0.9 : 1;
+      return C;
+    };
+    const C = slabs(), T = new Float32Array(n).map((_, q) => 50 + 0.2 * (q % nx)), t = new BlobTracker(nx, ny);
+    const drained = (i: number) => t.film[2 * (i + 19 * nx) + 1], arrival = (i: number) => t.film[2 * (i + 19 * nx)];
+    const volumes = [sum(C[0]), sum(C[1])];
+    for (let k = 0; k < 5; k++) t.update(C, T, p, 0.1, 1);
+    expect(drained(30)).toBeGreaterThan(drained(10));
+    expect(drained(10)).toBeGreaterThan(0);
+    expect(drained(2)).toBe(-1);                       // no film beyond the slabs
+    while (!t.openings.length) t.update(C, T, p, 0.1, 1);
+    expect(t.openings[0].x).toBeGreaterThan(25);
+    expect(arrival(10)).toBeGreaterThan(arrival(20));   // it comes from the right
+    expect(arrival(20)).toBeGreaterThan(0);
+    t.update(C, T, p, 0.1, 1);
+    // the opened part is full of wax, the rest of the film is as it was, and each slab keeps its volume
+    const F = totalWax(C, n);
+    expect(F[t.openings[0].x + t.openings[0].y * nx]).toBeCloseTo(1, 6);
+    expect(F[8 + 19 * nx]).toBeCloseTo(0.9, 6);
+    expect(sum(C[0])).toBeCloseTo(volumes[0], 2);
+    expect(sum(C[1])).toBeCloseTo(volumes[1], 2);
+    expect(t.counts.merges).toBe(0);
+    for (let k = 0; k < 100 && !t.counts.merges; k++) t.update(C, T, p, 0.1, 1);
+    expect(t.counts).toMatchObject({ merges: 1, blobs: 1 });
+
+    const D = slabs(), u = new BlobTracker(nx, ny);     // filmOpening 0: all at once
+    for (let k = 0; k < 9; k++) u.update(D, warm, { ...p, filmOpening: 0 }, 0.1, 1);
+    expect(u.counts.merges).toBe(0);
+    u.update(D, warm, { ...p, filmOpening: 0 }, 0.1, 1);
+    expect(u.counts.merges).toBe(1);
+  });
+
+  it('lets the film refill gradually once the blobs part', () => {
+    const p = { ...DEFAULTS, filmDrainage: 1, surfactant: 0 }, touching = () => { const C = fields(); disc(C, 0, 12, 20, 6); disc(C, 1, 24, 20, 6); return C; };
+    const most = (t: BlobTracker) => Math.max(...t.film.filter((_, i) => i % 2 === 1)), t = new BlobTracker(nx, ny);
+    for (let k = 0; k < 6; k++) t.update(touching(), warm, p, 0.1, 1);
+    expect(most(t)).toBeCloseTo(0.6, 5);
+    const apart = fields(); disc(apart, 0, 9, 20, 6); disc(apart, 1, 27, 20, 6);
+    t.update(apart, warm, p, 0.1, 1);
+    expect(t.counts.bounces).toBe(1);
+    expect(most(t)).toBeCloseTo(0.6 * Math.exp(-0.1), 5);
+    t.update(touching(), warm, p, 0.1, 1);              // back again soon: not a fresh film
+    expect(most(t)).toBeCloseTo(0.6 * Math.exp(-0.1) + 0.1, 1);
+    for (let k = 0; k < 50; k++) t.update(apart, warm, p, 0.1, 1);
+    expect(most(t)).toBe(-1);
+    expect(t.filmLive).toBe(false);
   });
 
   it('joins a tiny blob on contact, and lets a tiny piece keep its colour next to its parent', () => {

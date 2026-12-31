@@ -693,13 +693,17 @@ void main(){
 
 // Surface tension of one colour on every face, σ(T)·κ_face·(C_b - C_a)/h (N/m³), added to the sum
 // over the colours so far. Output over (nx + 1) × (ny + 1): r = the x face left of node (i, j),
-// g = the y face below it. N is the cell grid.
+// g = the y face below it. N is the cell grid. Where the film between two blobs has opened the
+// colours count for nothing, and one more pass (whole = 1) adds the tension of the wax as a whole.
 SHADERS.tension = HEADER + `
 uniform sampler2D tC, tK, tT, tTen; uniform int accumulate;
+uniform sampler2D tFilm; uniform float now; uniform int whole;   // BlobTracker.film, the time since it was set
 uniform float sigma, sigSlope, Tmu;
 float sigmaAt(float T){ return sigma*max(1.0 - sigSlope*(T - Tmu), 0.1); }
 float faceCurvature(vec4 ka, vec4 kb){ float w = ka.y + kb.y; return w > 0.0 ? (ka.x*ka.y + kb.x*kb.y)/w : 0.0; }
 float term(ivec2 a, ivec2 b){
+  bool open = min(texelFetch(tFilm,a,0).r, texelFetch(tFilm,b,0).r) <= now;
+  if (open != (whole == 1)) return 0.0;
   float kf = faceCurvature(texelFetch(tK,a,0), texelFetch(tK,b,0));
   return sigmaAt(0.5*(texelFetch(tT,a,0).r + texelFetch(tT,b,0).r))*kf*(texelFetch(tC,b,0).r - texelFetch(tC,a,0).r)/h;
 }
@@ -851,7 +855,7 @@ uniform sampler2D tIn; void main(){ o = texelFetch(tIn, ivec2(gl_FragCoord.xy), 
 SHADERS.render = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform sampler2D tF, tU, tV, tT; uniform ivec2 N; uniform float h, L, Hs;
-uniform vec4 drainA; uniform vec2 drainB;   // how far the film of each colour pair has drained (BlobTracker.drained)
+uniform sampler2D tFilm; uniform float now;   // the films between blobs (BlobTracker.film) and the time since it was set
 uniform sampler2D tC0, tC1, tC2, tC3; uniform int blobs;   // the wax's colours (blobs.ts), when in use
 uniform vec2 tRange;                    // temperatures at the two ends of the heat colour scale (°C)
 uniform vec2 res; uniform vec4 view;    // view = (x0, y0, metres per pixel, -)
@@ -876,7 +880,6 @@ vec3 heatColour(float t){
 }
 // the blob view's colours (the same as BLOB_SWATCHES in SimulationStage.vue)
 vec3 blobColour(int k){ return k == 0 ? vec3(0.90,0.62,0.0) : k == 1 ? vec3(0.34,0.71,0.91) : k == 2 ? vec3(0.0,0.62,0.45) : vec3(0.80,0.47,0.65); }
-float drained(int a, int b){ int k = min(a,b), j = max(a,b); return k == 0 ? drainA[j-1] : k == 1 ? (j == 2 ? drainA.w : drainB.x) : drainB.y; }
 void largestTwo(vec4 v, out int k1, out int k2){
   k1 = 0; for (int k=1; k<4; k++) if (v[k] > v[k1]) k1 = k;
   k2 = k1 == 0 ? 1 : 0; for (int k=0; k<4; k++) if (k != k1 && v[k] > v[k2]) k2 = k;
@@ -920,7 +923,8 @@ void main(){
     float m1 = max(max(cs.x,cs.y),max(cs.z,cs.w));
     float m2 = cs.x == m1 ? max(max(cs.y,cs.z),cs.w) : cs.y == m1 ? max(max(cs.x,cs.z),cs.w) : cs.z == m1 ? max(max(cs.x,cs.y),cs.w) : max(max(cs.x,cs.y),cs.z);
     float dd = m1 - m2;
-    if (m2 > 0.1) split = 1.0 - smoothstep(0.5, 1.6, dd/max(fwidth(dd), 1e-4));
+    bool joined = texelFetch(tFilm, clamp(ivec2(floor(b/h)), ivec2(0), N-1), 0).r <= now;   // the film has opened here
+    if (m2 > 0.1 && !joined) split = 1.0 - smoothstep(0.5, 1.6, dd/max(fwidth(dd), 1e-4));
     col = mix(col, vec3(0.16,0.05,0.08), 0.75*split);
   }
   if (mode == 3) {
@@ -932,22 +936,26 @@ void main(){
     col = mix(col, vec3(1.0), 0.25*(1.0 - smoothstep(0.5, 1.5, iso)));
     col = mix(col, vec3(0.75,0.95,1.0), 0.8*max(edge, split));
   } else if (mode == 4) {
-    // each blob in its colour, and the film between two touching ones from black (fresh) to white (drained: they join)
+    // each blob in its colour, and the film between two touching ones from black (fresh) to white (drained: it breaks), red where it has opened
     int k1, k2; largestTwo(cs, k1, k2);
     col = mix(mix(vec3(0.05,0.05,0.07), liquid, 0.18), 0.8*blobColour(k1), a);
     col = mix(col, vec3(0.0), 0.6*edge);
     if (blobs == 1) {
       // the colours within R cells, by distance, to draw the film wide enough to read its shade
       float R = clamp(3.0*float(N.x)/128.0, 1.5, 3.0);
-      vec2 q = b/h - 0.5; ivec2 i0 = ivec2(floor(q)); vec4 s = vec4(0);
+      vec2 q = b/h - 0.5; ivec2 i0 = ivec2(floor(q)); vec4 s = vec4(0); vec2 film = vec2(0); float open = 0.0;
       for (int dy=-2; dy<=3; dy++) for (int dx=-2; dx<=3; dx++) {
         ivec2 k = i0 + ivec2(dx,dy); vec2 r = q - vec2(k);
-        if (all(greaterThanEqual(k, ivec2(0))) && all(lessThan(k, N)))
-          s += max(1.0 - dot(r,r)/(R*R), 0.0)*vec4(texelFetch(tC0,k,0).r, texelFetch(tC1,k,0).r, texelFetch(tC2,k,0).r, texelFetch(tC3,k,0).r);
+        if (all(greaterThanEqual(k, ivec2(0))) && all(lessThan(k, N))) {
+          float near = max(1.0 - dot(r,r)/(R*R), 0.0); vec2 m = texelFetch(tFilm,k,0).rg;
+          s += near*vec4(texelFetch(tC0,k,0).r, texelFetch(tC1,k,0).r, texelFetch(tC2,k,0).r, texelFetch(tC3,k,0).r);
+          if (m.g >= 0.0) { film += near*vec2(m.g, 1.0); open += m.r <= now ? near : 0.0; }
+        }
       }
       largestTwo(s, k1, k2);
-      float d = drained(k1, k2), meet = 2.0*s[k2]/max(s[k1]+s[k2], 1e-6);
-      if (d >= 0.0) col = mix(col, vec3(d), smoothstep(0.1, 0.3, meet)*smoothstep(0.05, 0.3, f));
+      float meet = 2.0*s[k2]/max(s[k1]+s[k2], 1e-6);
+      // black to white as the film drains, red where it has opened
+      if (film.y > 0.0) col = mix(col, mix(vec3(film.x/film.y), vec3(0.9,0.1,0.1), open/film.y), smoothstep(0.1, 0.3, meet)*smoothstep(0.05, 0.3, f));
     }
   } else if (mode > 0) {
     ivec2 k = ivec2(floor(b/h + 0.5));

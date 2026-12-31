@@ -48,7 +48,7 @@ behaves like a real lamp.
   carried on later, and the settings of a lamp can be saved and loaded as a preset.
 - **Views:** liquids, heat, vorticity, speed and blobs, at a chosen playback speed and in full
   screen. The blob view draws each blob in the colour the solver keeps it in, and the film between
-  two touching blobs from black (new) to white (drained: they join), with the times beside it.
+  two touching blobs spot by spot from black (new) to white (drained: it breaks there), and red where it has opened.
 
 ### Milestones
 
@@ -145,7 +145,7 @@ results on every machine. Set `HARDWARE_GPU=1` to run them on the graphics card 
 | `tests/gpu/buoyancy.test.ts` | a layer heated from below starts to convect within 5% of the textbook Rayleigh number (1296, fixed flux below, fixed temperature above); a wax blob warmer than 50 °C rises, a cooler one sinks, one at the crossover stays still; a liquid warmer above than below stays at rest |
 | `tests/gpu/melting.test.ts` | solid wax stays in place even when 3% lighter than the liquid, and rises once molten; heating a slab of wax puts every joule into sensible plus latent heat, and without latent heat the same heat makes it far hotter |
 | `tests/gpu/state.test.ts` | a run saved to a snapshot and loaded into a fresh solver carries on exactly as the original |
-| `tests/unit/blobs.test.ts` | a piece that pinches off gets a colour of its own; touching blobs join once the film has drained, and a contact that ends early counts as a bounce; cold, skinned blobs take longer to join; the colours add up to the wax fraction |
+| `tests/unit/blobs.test.ts` | a piece that pinches off gets a colour of its own; touching blobs join once the film has drained, and a contact that ends early counts as a bounce; the film drains fastest where the blobs are closest and warmest, opens from there with each blob's volume kept, and refills once they part; cold, skinned blobs take longer to join; the colours add up to the wax fraction |
 | `tests/unit/settings.test.ts` | settings files round-trip every parameter, ignore unknown keys and wrong types, run older files as they were saved, and refuse other files |
 | `tests/gpu/blobs.test.ts` | two colliding blobs stay apart until the film has drained, then join; with a stiffer film they bounce; a single drop moves exactly as with one wax field |
 | `tests/gpu/walls.test.ts` | a drop resting against the glass is lifted off it with its volume kept, and stays put without the film |

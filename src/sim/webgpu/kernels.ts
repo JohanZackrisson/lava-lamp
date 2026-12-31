@@ -715,13 +715,16 @@ KERNELS.sumColours = {
   Fout[o] = max(max(max(a, b), max(d, e)), min(((a + b) + d) + e, 1.0));`),
 };
 // one colour's surface tension on the faces, added to Ten (variant.zeroGuess = 1: the first colour,
-// which overwrites); Ten holds (x face, y face) for each node of (nx + 1) × (ny + 1)
+// which overwrites; variant.color = 1: the wax as a whole, where the films have opened; Film:
+// BlobTracker.film, params.wax3.w: the time since it was set); Ten holds (x face, y face) for each node of (nx + 1) × (ny + 1)
 KERNELS.tension = {
-  bindings: [['grid', 'grid'], ['params', 'params'], ['variant', 'variant'], ['Cs', 'read'], ['Ks', 'read4'], ['Ts', 'read'], ['Ten', 'write']],
+  bindings: [['grid', 'grid'], ['params', 'params'], ['variant', 'variant'], ['Cs', 'read'], ['Ks', 'read4'], ['Ts', 'read'], ['Film', 'read'], ['Ten', 'write']],
   src: `
 fn sigmaAt(T: f32) -> f32 { return params.sigma * max(1.0 - params.wax3.x * (T - params.wax2.y), 0.1); }
 fn faceCurvature(ka: vec4f, kb: vec4f) -> f32 { let w = ka.y + kb.y; return select(0.0, (ka.x * ka.y + kb.x * kb.y) / w, w > 0.0); }
 fn term(a: i32, b: i32) -> f32 {
+  let open = min(Film[2 * a], Film[2 * b]) <= params.wax3.w;
+  if (open != (variant.color == 1)) { return 0.0; }
   return sigmaAt(0.5 * (Ts[a] + Ts[b])) * faceCurvature(Ks[a], Ks[b]) * (Cs[b] - Cs[a]) / grid.h;
 }
 ` + onGrid(`
@@ -914,7 +917,7 @@ struct View {
   L: f32, Hs: f32, pivot: vec2f,
   nx: i32, ny: i32, mode: i32, blobs: i32,   // blobs: draw where blobs of different colours meet
   tRange: vec2f, zones: vec2f,        // ends of the heat colour scale (°C); tops of the heated zone and bottom of the cooled one (m)
-  drainA: vec4f, drainB: vec2f, _pad: vec2f,   // how far the film of each colour pair has drained (BlobTracker.drained)
+  now: vec4f,                         // x: the time since the films were set
 };
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> Fb: array<f32>;
@@ -925,6 +928,7 @@ struct View {
 @group(0) @binding(6) var<storage, read> C1b: array<f32>;
 @group(0) @binding(7) var<storage, read> C2b: array<f32>;
 @group(0) @binding(8) var<storage, read> C3b: array<f32>;
+@group(0) @binding(9) var filmTex: texture_2d<f32>;   // BlobTracker.film (a texture: the storage buffers are used up)
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return vec4f(p * 2.0 - 1.0, 0.0, 1.0); }
 fn Fat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny - 1)); return Fb[q.x + q.y * view.nx]; }
@@ -935,8 +939,6 @@ fn Cat(c: vec2i) -> vec4f { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.n
   return vec4f(C0b[o], C1b[o], C2b[o], C3b[o]); }
 fn blobColour(k: i32) -> vec3f {
   return select(select(select(vec3f(0.80, 0.47, 0.65), vec3f(0.0, 0.62, 0.45), k == 2), vec3f(0.34, 0.71, 0.91), k == 1), vec3f(0.90, 0.62, 0.0), k == 0); }
-fn drained(a: i32, b: i32) -> f32 { let k = min(a, b); let j = max(a, b);
-  return select(select(view.drainB.y, select(view.drainB.x, view.drainA.w, j == 2), k == 1), view.drainA[clamp(j - 1, 0, 3)], k == 0); }
 fn largestTwo(v0: vec4f) -> vec2i {
   var v = v0; var k1 = 0;
   for (var k = 1; k < 4; k++) { if (v[k] > v[k1]) { k1 = k; } }
@@ -969,7 +971,8 @@ fn heatColour(t0: f32) -> vec3f {
   let m1 = max(max(cc.x, cc.y), max(cc.z, cc.w));
   let m2 = select(select(select(max(max(cc.x, cc.y), cc.z), max(max(cc.x, cc.y), cc.w), cc.z == m1), max(max(cc.x, cc.z), cc.w), cc.y == m1), max(max(cc.y, cc.z), cc.w), cc.x == m1);
   let dd = m1 - m2; let ddw = max(fwidth(dd), 1e-4);
-  let split = select(0.0, 1.0 - smoothstep(0.5, 1.6, dd / ddw), view.blobs == 1 && m2 > 0.1);
+  let joined = textureLoad(filmTex, clamp(vec2i(floor(b / h)), vec2i(0), vec2i(view.nx - 1, view.ny - 1)), 0).r <= view.now.x;   // the film has opened here
+  let split = select(0.0, 1.0 - smoothstep(0.5, 1.6, dd / ddw), view.blobs == 1 && m2 > 0.1 && !joined);
   let L = view.L; let Hs = view.Hs;
   let outside = max(max(-b.x, b.x - L), max(-b.y, b.y - Hs));
   let bg = mix(vec3f(0.04, 0.025, 0.03), vec3f(0.07, 0.045, 0.05), fc.y / view.res.y);
@@ -1000,21 +1003,26 @@ fn heatColour(t0: f32) -> vec3f {
     col = mix(col, vec3f(1.0), 0.25 * (1.0 - smoothstep(0.5, 1.5, iso)));
     col = mix(col, vec3f(0.75, 0.95, 1.0), 0.8 * max(edge, split));
   } else if (view.mode == 4) {
-    // each blob in its colour, and the film between two touching ones from black (fresh) to white (drained: they join)
+    // each blob in its colour, and the film between two touching ones from black (fresh) to white (drained: it breaks), red where it has opened
     let own = largestTwo(select(vec4f(f, 0.0, 0.0, 0.0), cc, view.blobs == 1));
     col = mix(mix(vec3f(0.05, 0.05, 0.07), liquid, 0.18), 0.8 * blobColour(own.x), a);
     col = mix(col, vec3f(0.0), 0.6 * edge);
     if (view.blobs == 1) {
       // the colours within R cells, by distance, to draw the film wide enough to read its shade
       let R = clamp(3.0 * f32(view.nx) / 128.0, 1.5, 3.0);
-      var s = vec4f(0.0);
+      var s = vec4f(0.0); var film = vec2f(0.0); var open = 0.0;
       for (var dy = -2; dy <= 3; dy++) { for (var dx = -2; dx <= 3; dx++) {
         let k = i + vec2i(dx, dy); let r = q - vec2f(k);
-        if (all(k >= vec2i(0)) && k.x < view.nx && k.y < view.ny) { s += max(1.0 - dot(r, r) / (R * R), 0.0) * Cat(k); }
+        if (all(k >= vec2i(0)) && k.x < view.nx && k.y < view.ny) {
+          let near = max(1.0 - dot(r, r) / (R * R), 0.0); let m = textureLoad(filmTex, k, 0).rg;
+          s += near * Cat(k);
+          if (m.g >= 0.0) { film += near * vec2f(m.g, 1.0); open += select(0.0, near, m.r <= view.now.x); }
+        }
       } }
       let two = largestTwo(s);
-      let d = drained(two.x, two.y); let meet = 2.0 * s[two.y] / max(s[two.x] + s[two.y], 1e-6);
-      if (d >= 0.0) { col = mix(col, vec3f(d), smoothstep(0.1, 0.3, meet) * smoothstep(0.05, 0.3, f)); }
+      let meet = 2.0 * s[two.y] / max(s[two.x] + s[two.y], 1e-6);
+      // black to white as the film drains, red where it has opened
+      if (film.y > 0.0) { col = mix(col, mix(vec3f(film.x / film.y), vec3f(0.9, 0.1, 0.1), open / film.y), smoothstep(0.1, 0.3, meet) * smoothstep(0.05, 0.3, f)); }
     }
   } else if (view.mode > 0) {
     let k = vec2i(floor(b / h + 0.5));

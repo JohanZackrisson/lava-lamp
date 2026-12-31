@@ -13,11 +13,19 @@
 //     coming back towards a blob of its colour) gets a colour no blob near it has, so it cannot
 //     join that one on contact; when every colour is taken nearby it keeps its own (a "forced"
 //     merge may follow, and is counted);
-//   - blobs of different colours that touch start a contact timer. Once the contact has lasted
-//     the film drainage time (mergeTime: the set time, longer where the liquid film is viscous,
-//     the tension weak, or the wax skin at the contact cold and stiff), the smaller blob takes the
-//     colour of the larger one and they join. A contact that ends first counts as a bounce.
+//   - where blobs of different colours touch, a film of liquid is between them. Each cell of it keeps
+//     how far it has drained (0 fresh, 1 drained through). It drains fastest where the blobs are
+//     closest and the wax is warm, moves with the flow, and refills over FILM_RECOVERY once the
+//     blobs part;
+//   - where a film first drains through (after about mergeTime at its thinnest spot) it breaks, and
+//     the opening spreads along it from there, at openingSpeed. The liquid left in it, far more than
+//     in a real film that thin, is moved outside as the opening passes (squeeze). In the opened part the solver takes
+//     the surface tension from the wax as a whole, so the two blobs are one body there and the
+//     film's edge pulls back, pushing the liquid out ahead of it; the rest of the film still
+//     holds. Once all of it has opened the smaller blob takes the colour of the larger one.
+//     A contact that ends first counts as a bounce.
 
+import { spread } from './inclusions';
 import { viscosityAt, sigmaAt, type SimParams } from './physics';
 
 export const BLOB_COLOURS = 4;
@@ -34,9 +42,20 @@ const MIN_BLOB = 1;
  */
 export const TINY_BLOB = 30;
 
-/** The liquid film between two touching colours: contact time so far and the time it needs to drain
- *  (s), and the temperature there (°C). They join when time reaches needs. */
-export interface Film { colours: [number, number]; time: number; needs: number; T: number }
+/** Time (s) in which the film between two blobs that have parted refills to 1/e of what had drained. */
+export const FILM_RECOVERY = 1;
+/** Cells either side of a contact that count as its film when it opens. */
+const FILM_REACH = 3;
+/** Arrival time of an opening that is not coming. */
+const NEVER = 1e9;
+
+/** The liquid film between two touching blobs: at its most drained spot the contact time so far (as
+ *  if drained at the present rate) and the time it needs (s), and the temperature (°C); how far
+ *  its least drained spot has come (0 to 1); and the fraction of it that has opened. */
+export interface Film { colours: [number, number]; time: number; needs: number; T: number; least: number; opened: number }
+
+/** The flow at the end of a round, to carry the films along: face velocities (m/s) and cell size (m). */
+export interface Flow { U: Float32Array; V: Float32Array; h: number }
 
 export interface BlobCounts {
   /** blobs now (pieces of at least MIN_BLOB cells) */
@@ -71,59 +90,115 @@ export function mergeTime(p: SimParams, T: number): number {
   return p.filmDrainage * film * tension * skin * (1 + 9 * (p.surfactant ?? 0)) ** 2;
 }
 
+/**
+ * How fast an opening spreads along a film (m/s): the Taylor–Culick speed sqrt(2σ/(ρ·d)), at which
+ * tension pulls back the edge of a film of thickness d, times p.filmOpening. d is the film the grid
+ * holds, about 1.5 cells; a real one is far thinner and opens faster.
+ */
+export function openingSpeed(p: SimParams, T: number, h: number): number {
+  return (p.filmOpening ?? 1) * Math.sqrt(2 * sigmaAt(p, T) / (p.rho2 * 1.5 * h));
+}
+
 interface Blob { colour: number; cells: number[]; volume: number }
+interface Contact { a: number; b: number; cells: Set<number> }
+/** A film that broke at (x, y) (cells) at time t, opening at speed v (cells/s). */
+interface Opening { x: number; y: number; t: number; v: number }
 
 export class BlobTracker {
   counts: BlobCounts = { blobs: 0, bounces: 0, merges: 0, forced: 0, contacts: 0, longest: 0, longestNeeds: 0, bubbles: 0, specks: 0 };
   /** colours that hold any wax (the solver skips the others) */
   active: boolean[] = [true, false, false, false];
-  /** films draining now, and the number of blobs of each colour, as of the last round */
+  /** films draining or opening now, and the number of blobs of each colour, as of the last round */
   films: Film[] = [];
   perColour: number[] = Array(BLOB_COLOURS).fill(0);
-  /** contact time so far (s) for each pair of touching colours, "k,j" with k < j */
+  /** films opening now */
+  openings: Opening[] = [];
+  /**
+   * For the solver, two values per cell: the time after the last round when an opening reaches it
+   * (NEVER: none does), and how far the film there has drained (−1: no film).
+   */
+  readonly film: Float32Array<ArrayBuffer>;
+  /** whether film holds anything */
+  filmLive = false;
+  /** simulated time since the first round */
+  private clock = 0;
+  /** how far the film in each cell has drained (−1: no film) */
+  private drained: Float32Array;
+  /** contact time so far (s) for each pair of touching colours, "k,j" with k < j, to count bounces */
   private timers = new Map<string, number>();
 
-  constructor(readonly nx: number, readonly ny: number) {}
+  constructor(readonly nx: number, readonly ny: number) {
+    const n = nx * ny;
+    this.drained = new Float32Array(n).fill(-1);
+    this.film = new Float32Array(2 * n);
+    this.writeFilm(new Float32Array(n).fill(NEVER));
+  }
 
   /**
    * One round of bookkeeping on the colour fields C (changed in place). elapsed: simulated time
-   * since the last round (s); reach: how far (cells) a blob may move before the next round.
+   * since the last round (s); reach: how far (cells) a blob may move before the next round; flow:
+   * the velocities, needed when filmLive (none: the films stay where they are).
    * Returns whether any colour changed (the fields must then go back to the GPU).
    */
-  update(C: Float32Array[], T: Float32Array, p: SimParams, elapsed: number, reach: number): boolean {
+  update(C: Float32Array[], T: Float32Array, p: SimParams, elapsed: number, reach: number, flow?: Flow): boolean {
+    const { nx } = this, h = p.L / nx;
+    this.clock += elapsed;
     let changed = false;
     let blobs = this.label(C);
-    // contacts, their timers, and merges
-    const touching = this.contacts(blobs, T);
+    const join = (c: Contact) => {
+      const [big, small] = blobs[c.a].volume >= blobs[c.b].volume ? [blobs[c.a], blobs[c.b]] : [blobs[c.b], blobs[c.a]];
+      if (small.colour === big.colour) return false;
+      this.recolour(C, small, big.colour);
+      return changed = true;
+    };
+    // a tiny blob joins at once
+    const contacts = this.contacts(blobs).filter(c => {
+      if (Math.min(blobs[c.a].volume, blobs[c.b].volume) >= TINY_BLOB) return true;
+      if (join(c)) this.counts.merges++;
+      return false;
+    });
+    this.drain(C, T, p, contacts, elapsed, flow);
+
+    // the films: those drained through break, and those opened all along join their blobs
+    const arrival = new Float32Array(this.drained.length).fill(NEVER);
+    const opening = this.matchOpenings(contacts, elapsed, flow);
+    const touching = new Set<string>(), merged = new Set<string>();
     let longest = 0, longestNeeds = 0;
-    this.films = [];
-    for (const [key, c] of touching) {
-      // a tiny blob joins at once
-      const rest: [number, number][] = [];
-      for (const [a, b] of c.pairs) {
-        if (Math.min(blobs[a].volume, blobs[b].volume) >= TINY_BLOB) { rest.push([a, b]); continue; }
-        const [big, small] = blobs[a].volume >= blobs[b].volume ? [blobs[a], blobs[b]] : [blobs[b], blobs[a]];
-        if (small.colour !== big.colour) { this.recolour(C, small, big.colour); changed = true; this.counts.merges++; }
-      }
-      if (!rest.length) { touching.delete(key); this.timers.delete(key); continue; }
-      c.pairs = rest;
-      const t = (this.timers.get(key) ?? 0) + elapsed, needs = mergeTime(p, c.T / c.n);
-      if (t >= needs * (1 - 1e-6)) {
-        for (const [a, b] of c.pairs) {
-          const [big, small] = blobs[a].volume >= blobs[b].volume ? [blobs[a], blobs[b]] : [blobs[b], blobs[a]];
-          if (small.colour !== big.colour) { this.recolour(C, small, big.colour); changed = true; }
+    this.films = []; this.openings = [];
+    for (const c of contacts) {
+      const colours = [blobs[c.a].colour, blobs[c.b].colour].sort() as [number, number];
+      if (colours[0] === colours[1]) continue;   // joined through a third blob this round
+      let o = opening.get(c);
+      const spot = this.thinnest(c), most = this.drained[spot], needs = mergeTime(p, T[spot]);
+      if (!o && most >= 1 - 1e-6) o = { x: spot % nx, y: Math.floor(spot / nx), t: this.clock, v: openingSpeed(p, T[spot], h) / h };
+      let opened = 0;
+      if (o) {
+        const at = new Map<number, number>();   // when the opening reaches each cell, from now
+        for (const [q, d] of this.alongFilm(c, o)) at.set(q, (o.v > 0 ? o.t + d / o.v : o.t) - this.clock);
+        const open = [...c.cells].filter(q => at.get(q)! <= 0);
+        if (this.squeeze(C, blobs, c, open)) changed = true;
+        opened = open.length / c.cells.size;
+        if (opened === 1) {
+          if (join(c)) this.counts.merges++;
+          merged.add(colours.join());
+          continue;
         }
-        this.counts.merges++;
-        this.timers.delete(key);
-      } else {
-        this.timers.set(key, t);
-        this.films.push({ colours: key.split(',').map(Number) as [number, number], time: t, needs, T: c.T / c.n });
-        if (t / needs > longest / Math.max(longestNeeds, 1e-12)) { longest = t; longestNeeds = needs; }
+        for (const [q, t] of at) for (const r of this.around([q], FILM_REACH)) arrival[r] = Math.min(arrival[r], t);
+        this.openings.push(o);
       }
+      touching.add(colours.join());
+      let least = 1;
+      for (const q of c.cells) least = Math.min(least, this.drained[q]);
+      const time = Math.min(1, most) * needs;
+      this.films.push({ colours, time, needs, T: T[spot], least, opened });
+      if (time / needs > longest / Math.max(longestNeeds, 1e-12)) { longest = time; longestNeeds = needs; }
     }
+    this.writeFilm(arrival);
+    for (const key of touching) this.timers.set(key, (this.timers.get(key) ?? 0) + elapsed);
     for (const [key, t] of [...this.timers]) if (!touching.has(key)) {
       this.timers.delete(key);
-      if (t > elapsed * 1.5) this.counts.bounces++;   // not a touch seen in a single round
+      // not a touch seen in a single round, nor one that has just merged
+      if (t > elapsed * 1.5 && !merged.has(key)) this.counts.bounces++;
     }
     if (changed) blobs = this.label(C);
 
@@ -145,18 +220,152 @@ export class BlobTracker {
     }
     this.counts.blobs = big.length;
     this.perColour = this.active.map((_, k) => big.filter(b => b.colour === k).length);
-    this.counts.contacts = touching.size;
+    this.counts.contacts = this.films.length;
     this.counts.longest = longest; this.counts.longestNeeds = longestNeeds;
     for (let k = 0; k < BLOB_COLOURS; k++) this.active[k] = C[k].some(v => v > 0);
     return changed;
   }
 
-  /** How far each film has drained (0 to 1; -1: no contact), by colour pair 01, 02, 03, 12, 13, 23, for drawing. */
-  drained(): number[] {
-    const out: number[] = [];
-    for (let k = 0; k < BLOB_COLOURS; k++) for (let j = k + 1; j < BLOB_COLOURS; j++) {
-      const f = this.films.find(({ colours: [a, b] }) => a === k && b === j);
-      out.push(f ? Math.min(1, f.time / f.needs) : -1);
+  /**
+   * Carries the films with the flow and drains them for one round. A cell of a contact takes over
+   * the film that was within 2 cells of where its liquid came from (none: a fresh film), and then
+   * drains by elapsed/mergeTime at its own temperature in the thinnest quarter of the film, and
+   * slower by the square of the thickness elsewhere (the drainage rate of a film pressed between two
+   * surfaces, Reynolds). A film whose blobs have parted refills.
+   */
+  private drain(C: Float32Array[], T: Float32Array, p: SimParams, contacts: Contact[], elapsed: number, flow?: Flow): void {
+    const { nx, ny } = this, n = nx * ny, old = this.drained, now = new Float32Array(n).fill(-1);
+    /** the film's value nearest to where the liquid in cell q was a round ago, within R cells */
+    const from = (q: number, R: number): number => {
+      let x = q % nx, y = Math.floor(q / nx);
+      if (flow) {
+        const i = x, j = y, s = 0.5 * elapsed / flow.h;
+        x -= s * (flow.U[i + j * (nx + 1)] + flow.U[i + 1 + j * (nx + 1)]);
+        y -= s * (flow.V[i + j * nx] + flow.V[i + (j + 1) * nx]);
+      }
+      let best = R * R + 1e-9, value = -1;
+      for (let b = Math.max(0, Math.ceil(y - R)); b <= Math.min(ny - 1, y + R); b++)
+        for (let a = Math.max(0, Math.ceil(x - R)); a <= Math.min(nx - 1, x + R); a++) {
+          const d = (a - x) ** 2 + (b - y) ** 2;
+          if (d < best && old[a + b * nx] >= 0) { best = d; value = old[a + b * nx]; }
+        }
+      return value;
+    };
+    if (this.filmLive) {
+      const keep = Math.exp(-elapsed / FILM_RECOVERY);
+      for (let q = 0; q < n; q++) { const v = keep * from(q, 0.75); if (v > 0.02) now[q] = v; }
+    }
+    // the liquid left in a cell and its neighbours stands for the film's thickness there
+    const gap = (q: number) => {
+      let s = 0, m = 0;
+      for (const r of this.around([q], 1)) { s += Math.max(0, 1 - C[0][r] - C[1][r] - C[2][r] - C[3][r]); m++; }
+      return 0.1 + s / m;
+    };
+    for (const c of contacts) {
+      const gaps = new Map<number, number>();
+      for (const q of c.cells) gaps.set(q, gap(q));
+      const thin = [...gaps.values()].sort((a, b) => a - b)[Math.floor(gaps.size / 4)];
+      for (const [q, g] of gaps) now[q] = Math.max(0, from(q, 2)) + elapsed / mergeTime(p, T[q]) * Math.min(1, thin / g) ** 2;
+    }
+    this.drained = now;
+  }
+
+  /** The most drained cell of a contact; of several, the one nearest their middle. */
+  private thinnest(c: Contact): number {
+    const { nx } = this;
+    let most = 0;
+    for (const q of c.cells) most = Math.max(most, this.drained[q]);
+    const top = [...c.cells].filter(q => this.drained[q] >= most - 1e-3);
+    const x = top.reduce((s, q) => s + q % nx, 0) / top.length, y = top.reduce((s, q) => s + Math.floor(q / nx), 0) / top.length;
+    const d = (q: number) => Math.hypot(q % nx - x, Math.floor(q / nx) - y);
+    return top.reduce((a, b) => d(b) < d(a) - 1e-9 ? b : a);
+  }
+
+  /** The distance (cells) along the film from where it broke to each of its cells. */
+  private alongFilm(c: Contact, o: Opening): Map<number, number> {
+    const { nx } = this, dist = new Map<number, number>();
+    const from = (x: number, y: number) => {   // the nearest cell not reached yet, and how far
+      let best = -1, d = Infinity;
+      for (const q of c.cells) {
+        const e = dist.has(q) ? Infinity : Math.hypot(q % nx - x, Math.floor(q / nx) - y);
+        if (e < d) { d = e; best = q; }
+      }
+      return [best, d];
+    };
+    // a film in several parts (thicker liquid between them) is crossed part by part
+    for (let [q, d] = from(o.x, o.y); q >= 0; [q, d] = from(o.x, o.y)) {
+      dist.set(q, d);
+      for (let layer = [q]; layer.length;) {
+        const next = new Set<number>();
+        for (const a of layer) for (const b of this.around([a], 1)) {
+          if (b === a || !c.cells.has(b)) continue;
+          const e = dist.get(a)! + (b % nx === a % nx || Math.floor(b / nx) === Math.floor(a / nx) ? 1 : Math.SQRT2);
+          if (e < (dist.get(b) ?? Infinity) - 1e-9) { dist.set(b, e); next.add(b); }
+        }
+        layer = [...next];
+      }
+    }
+    return dist;
+  }
+
+  /**
+   * Takes the liquid out of the opened cells of a film. A real film is under a micrometre thick when
+   * it breaks and holds next to nothing; the grid's is a good part of a cell thick, and would be
+   * left behind as bubbles. The cells fill with the wax of the blob that has more there, taken
+   * evenly off that blob's surface away from the film, so each blob keeps its volume and the
+   * liquid ends up outside.
+   */
+  private squeeze(C: Float32Array[], blobs: Blob[], c: Contact, open: number[]): boolean {
+    const total = (q: number) => C[0][q] + C[1][q] + C[2][q] + C[3][q];
+    const film = this.around(c.cells, 2), take = [0, 0], pair = [blobs[c.a], blobs[c.b]];
+    const outside = pair.map(b => {
+      const cells = b.cells.filter(q => !film.has(q)), part = cells.filter(q => C[b.colour][q] < 0.99 && total(q) < 0.99);
+      // a surface that lies on cell faces has no part-full cells: the full ones next to liquid
+      return part.length ? part : cells.filter(q => [...this.around([q], 1)].some(r => total(r) <= MEMBER));
+    });
+    for (const q of open) {
+      const gap = 1 - total(q), i = C[pair[0].colour][q] >= C[pair[1].colour][q] ? 0 : 1;
+      if (gap <= 0 || !outside[i].length) continue;
+      C[pair[i].colour][q] += gap; take[i] += gap;
+    }
+    pair.forEach((b, i) => { if (take[i] > 0) spread(this.nx, C, b.colour, outside[i], -take[i]); });
+    return take[0] + take[1] > 0;
+  }
+
+  /** The openings under way, moved with the flow, by the contact each is on (the nearest; none within 6 cells: over). */
+  private matchOpenings(contacts: Contact[], elapsed: number, flow?: Flow): Map<Contact, Opening> {
+    const { nx, ny } = this, out = new Map<Contact, Opening>();
+    for (const o of this.openings) {
+      if (flow) {
+        const i = Math.min(nx - 1, Math.max(0, Math.round(o.x))), j = Math.min(ny - 1, Math.max(0, Math.round(o.y))), s = 0.5 * elapsed / flow.h;
+        o.x += s * (flow.U[i + j * (nx + 1)] + flow.U[i + 1 + j * (nx + 1)]);
+        o.y += s * (flow.V[i + j * nx] + flow.V[i + (j + 1) * nx]);
+      }
+      let best = 6, on: Contact | undefined;
+      for (const c of contacts) for (const q of c.cells) {
+        const d = Math.hypot(q % nx - o.x, Math.floor(q / nx) - o.y);
+        if (d < best) { best = d; on = c; }
+      }
+      if (on && !out.has(on)) out.set(on, o);
+    }
+    return out;
+  }
+
+  private writeFilm(arrival: Float32Array): void {
+    this.filmLive = false;
+    for (let q = 0; q < arrival.length; q++) {
+      this.film[2 * q] = arrival[q]; this.film[2 * q + 1] = Math.min(1, this.drained[q]);
+      if (this.drained[q] >= 0 || arrival[q] < NEVER) this.filmLive = true;
+    }
+  }
+
+  /** These cells and all within R of them (a square). */
+  private around(cells: Iterable<number>, R: number): Set<number> {
+    const { nx, ny } = this, out = new Set<number>();
+    for (const q of cells) {
+      const i = q % nx, j = (q - i) / nx;
+      for (let b = Math.max(0, j - R); b <= Math.min(ny - 1, j + R); b++)
+        for (let a = Math.max(0, i - R); a <= Math.min(nx - 1, i + R); a++) out.add(a + b * nx);
     }
     return out;
   }
@@ -188,31 +397,28 @@ export class BlobTracker {
     return blobs;
   }
 
-  /** Pairs of blobs of different colours sharing a cell or a cell face, by colour pair, with the mean temperature there. */
-  private contacts(blobs: Blob[], T: Float32Array): Map<string, { n: number; T: number; pairs: [number, number][] }> {
+  /** Pairs of blobs of different colours sharing a cell or a cell face, with the cells where they do. */
+  private contacts(blobs: Blob[]): Contact[] {
     const { nx, ny } = this, n = nx * ny, owner: Int32Array[] = [];
     for (let k = 0; k < BLOB_COLOURS; k++) owner.push(new Int32Array(n).fill(-1));
     blobs.forEach((b, id) => { if (b.volume >= MIN_BLOB) for (const q of b.cells) owner[b.colour][q] = id; });
-    const out = new Map<string, { n: number; T: number; pairs: [number, number][] }>();
+    const out = new Map<number, Contact>();
     for (let q = 0; q < n; q++) for (let k = 0; k < BLOB_COLOURS; k++) {
       const a = owner[k][q];
       if (a < 0) continue;
       const i = q % nx, j = (q - i) / nx;
       for (let m = k + 1; m < BLOB_COLOURS; m++) {
-        let b = owner[m][q];
-        if (b < 0 && i > 0) b = owner[m][q - 1];
-        if (b < 0 && i < nx - 1) b = owner[m][q + 1];
-        if (b < 0 && j > 0) b = owner[m][q - nx];
-        if (b < 0 && j < ny - 1) b = owner[m][q + nx];
-        if (b < 0) continue;
-        const key = k + ',' + m;
-        let c = out.get(key);
-        if (!c) out.set(key, c = { n: 0, T: 0, pairs: [] });
-        c.n++; c.T += T[q];
-        if (!c.pairs.some(([x, y]) => x === a && y === b)) c.pairs.push([a, b]);
+        for (const r of [q, i > 0 ? q - 1 : q, i < nx - 1 ? q + 1 : q, j > 0 ? q - nx : q, j < ny - 1 ? q + nx : q]) {
+          const b = owner[m][r];
+          if (b < 0) continue;
+          const key = a * blobs.length + b;
+          let c = out.get(key);
+          if (!c) out.set(key, c = { a, b, cells: new Set() });
+          c.cells.add(q); c.cells.add(r);
+        }
       }
     }
-    return out;
+    return [...out.values()];
   }
 
   /** The blobs among others within R cells of X. */

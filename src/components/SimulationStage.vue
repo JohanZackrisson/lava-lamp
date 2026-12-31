@@ -26,10 +26,11 @@ const exp = (x: number) => x.toExponential(1);
     <div v-if="settings.view === 4" class="legend blobs" aria-label="Blob colours and film drainage">
       <template v-if="hud.blobsOn">
         <div><template v-for="(n, k) in hud.perColour" :key="k"><span v-if="n"><b :style="{ background: BLOB_SWATCHES[k] }"></b>{{ n }} {{ n > 1 ? 'blobs' : 'blob' }}</span></template></div>
-        <div>film: new <i class="film"></i> drained</div>
-        <div v-for="f in hud.films" :key="f.colours.join()">
+        <div>film: new <i class="film"></i> drained, <b class="open"></b> open</div>
+        <div v-for="(f, i) in hud.films" :key="i">
           <b :style="{ background: BLOB_SWATCHES[f.colours[0]] }"></b><b :style="{ background: BLOB_SWATCHES[f.colours[1]] }"></b>
-          {{ Math.floor(100 * f.time / f.needs) }}% drained, {{ f.time.toFixed(1) }} of {{ f.needs.toFixed(1) }} s at {{ f.T.toFixed(1) }} °C
+          <template v-if="f.opened">broken, {{ Math.floor(100 * f.opened) }}% open</template>
+          <template v-else>{{ Math.floor(100 * f.least) }}–{{ Math.floor(100 * f.time / f.needs) }}% drained, {{ f.time.toFixed(1) }} of {{ f.needs.toFixed(1) }} s at {{ f.T.toFixed(1) }} °C</template>
         </div>
         <div v-if="!hud.films.length">no blobs touching</div>
         <div>{{ hud.merges }} merged, {{ hud.bounces }} bounced</div>

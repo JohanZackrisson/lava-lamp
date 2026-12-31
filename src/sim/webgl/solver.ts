@@ -66,6 +66,9 @@ export class WebGLSim implements Solver {
    *  the sum of their surface tensions on the faces (ping-pong) */
   C: Texture[][] = [];
   Ten: Texture[] = [];
+  /** blobs: the films between them (BlobTracker.film in r, g), as of simulated time filmTime */
+  private film!: Texture;
+  private filmTime = 0;
   blobs!: BlobTracker;
   /** removes pockets and specks too small for the grid (inclusions.ts), in the same rounds */
   private inclusions!: InclusionRemover;
@@ -112,6 +115,8 @@ export class WebGLSim implements Solver {
     for (const t of this.C.flat()) k.clear(t);
     this.blobs = new BlobTracker(nx, ny);
     this.inclusions = new InclusionRemover(nx, ny);
+    this.film = tex(nx, ny, 'RGBA');
+    this.uploadFilm();
     this.K = tex(nx, ny, 'RGBA');
     this.Kraw = tex(nx, ny, 'RGBA');
     this.R = [tex(nx, ny, 'RGBA'), tex(nx, ny, 'RGBA')];
@@ -153,10 +158,17 @@ export class WebGLSim implements Solver {
     this.k.upload(this.T[0], rgba);
   }
 
+  private uploadFilm(): void {
+    const n = this.nx * this.ny, film = this.blobs.film, rgba = new Float32Array(4 * n);
+    for (let q = 0; q < n; q++) { rgba[4 * q] = film[2 * q]; rgba[4 * q + 1] = film[2 * q + 1]; }
+    this.k.upload(this.film, rgba);
+    this.filmTime = this.time;
+  }
+
   private freeTextures(): void {
     const all = [...this.F, ...this.T, ...this.U, ...this.V, ...this.P, ...this.reduction, ...this.heatReduction,
       ...this.levels.flatMap(L => [...L.phi, L.rhs, L.bx, L.by])];
-    if (this.K) all.push(this.K, this.Kraw, ...this.R, this.flux.x, this.flux.y, ...this.C.flat(), ...this.Ten);
+    if (this.K) all.push(this.K, this.Kraw, ...this.R, this.flux.x, this.flux.y, ...this.C.flat(), ...this.Ten, this.film);
     for (const t of all) this.k.deleteTexture(t);
   }
 
@@ -191,7 +203,9 @@ export class WebGLSim implements Solver {
     if (!blobs && !(min > 0)) return this.blobs.counts;
     const C = blobs ? this.readColours() : [this.readField('F').data], Tf = this.readField('T'), T = Tf.data;
     const removed = this.inclusions.update(C, T, min);
-    const sorted = blobs && this.blobs.update(C, T, this.p, elapsed, this.umax * this.p.blobEvery / this.h);
+    const live = this.blobs.filmLive, flow = blobs && live ? { U: this.readField('U').data, V: this.readField('V').data, h: this.h } : undefined;
+    const sorted = blobs && this.blobs.update(C, T, this.p, elapsed, this.umax * this.p.blobEvery / this.h, flow);
+    if (blobs && (live || this.blobs.filmLive)) this.uploadFilm();
     if (removed || sorted) {
       const F = blobs ? totalWax(C, this.nx * this.ny) : C[0];
       if (blobs) this.setColours(C, F);
@@ -301,14 +315,15 @@ export class WebGLSim implements Solver {
   private colourTension(Ftotal: Texture): void {
     const k = this.k, N = this.gridSize, h = this.h, p = this.p;
     let first = true;
-    this.C.forEach((Ck, c) => {
-      if (!this.blobs.active[c]) return;
-      this.curvature(Ck[0], Ftotal);
-      k.run('tension', this.Ten[1], { N, h, tC: Ck[0], tK: this.K, tT: this.T[0], tTen: this.Ten[0], accumulate: first ? 0 : 1,
-        sigma: p.sigma, sigSlope: p.sigmaSlope, Tmu: p.Tmu });
+    const add = (Fs: Texture, whole: number) => {
+      this.curvature(Fs, Ftotal);
+      k.run('tension', this.Ten[1], { N, h, tC: Fs, tK: this.K, tT: this.T[0], tTen: this.Ten[0], accumulate: first ? 0 : 1,
+        tFilm: this.film, now: this.time - this.filmTime, whole, sigma: p.sigma, sigSlope: p.sigmaSlope, Tmu: p.Tmu });
       this.Ten.reverse();
       first = false;
-    });
+    };
+    this.C.forEach((Ck, c) => { if (this.blobs.active[c]) add(Ck[0], 0); });
+    if (this.blobs.openings.length) add(Ftotal, 1);
     if (first) k.clear(this.Ten[0]);
   }
 
@@ -474,9 +489,8 @@ export class WebGLSim implements Solver {
   // ---------- drawing ----------
 
   render(o: RenderView): void {
-    const drained = this.blobs.drained();
     this.k.run('render', null, {
-      tF: this.F[0], tU: this.U[0], tV: this.V[0], tT: this.T[0], tRange: o.tRange, drainA: drained.slice(0, 4), drainB: drained.slice(4), N: this.gridSize, h: this.h, L: this.p.L, Hs: this.Hs,
+      tF: this.F[0], tU: this.U[0], tV: this.V[0], tT: this.T[0], tRange: o.tRange, tFilm: this.film, now: this.time - this.filmTime, N: this.gridSize, h: this.h, L: this.p.L, Hs: this.Hs,
       res: o.res, view: [...o.view, 0], X: 0, th: 0, pivot: [this.p.L / 2, this.Hs / 2], mode: o.mode, wall: o.wall,
       zones: [heatZoneFraction(this.p) * this.Hs, (1 - this.p.coolZone) * this.Hs],
       blobs: this.blobsOn && this.coloursLive ? 1 : 0, tC0: this.C[0][0], tC1: this.C[1][0], tC2: this.C[2][0], tC3: this.C[3][0],

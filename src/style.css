@@ -21,6 +21,7 @@ canvas{display:block;width:100%;height:min(78vh,900px)}
 .legend.blobs>div{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .legend.blobs span{display:flex;align-items:center;gap:4px}
 .legend b{width:10px;height:10px;border-radius:2px}
+.legend b.open{background:#e61a1a}
 .legend i.film{width:80px;background:linear-gradient(90deg,#000,#fff);border:1px solid var(--line)}
 #stagebtns{position:absolute;top:10px;right:10px;display:flex;gap:8px}
 #stagebtns button{min-height:36px;padding:4px 12px;font-size:14px;background:#1d1419cc;opacity:.85}
