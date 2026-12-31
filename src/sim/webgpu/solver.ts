@@ -673,7 +673,7 @@ export class WebGPUSim implements Solver {
         primitive: { topology: 'triangle-list' },
       });
     }
-    this.viewUniform = this.buffer(20, UNIFORM());
+    this.viewUniform = this.buffer(28, UNIFORM());
     this.renderBindGroup = this.dev.createBindGroup({
       layout: this.renderPipeline.getBindGroupLayout(0),
       entries: [this.viewUniform, this.F[0], this.U[0], this.V[0], this.T[0], ...this.C.map(c => c[0])].map((buffer, i) => ({ binding: i, resource: { buffer } })),
@@ -687,7 +687,8 @@ export class WebGPUSim implements Solver {
     this.dev.queue.writeBuffer(this.viewUniform!, 0, packUniform([
       f(o.res[0]), f(o.res[1]), f(o.view[0]), f(o.view[1]), f(o.view[2]), f(0), f(0), f(o.wall),
       f(p.L), f(this.Hs), f(p.L / 2), f(this.Hs / 2), this.nx, this.ny, o.mode, this.blobsOn && this.coloursLive ? 1 : 0,
-      f(o.tRange[0]), f(o.tRange[1]), f(heatZoneFraction(p) * this.Hs), f((1 - p.coolZone) * this.Hs)]));
+      f(o.tRange[0]), f(o.tRange[1]), f(heatZoneFraction(p) * this.Hs), f((1 - p.coolZone) * this.Hs),
+      ...this.blobs.drained().map(f), f(0), f(0)]));
     const enc = this.dev.createCommandEncoder();
     const rp = enc.beginRenderPass({
       colorAttachments: [{

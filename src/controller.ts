@@ -4,7 +4,7 @@
 
 import { nextTick, reactive, watch } from 'vue';
 import { DEFAULTS, WebGLSim, WebGPUSim, captureState, crossoverTemperature, waxDensityForCrossover, gridLayout, heatInput, parseSettings, parseState, serializeSettings, serializeState, timeStepLimits, warmEquilibrium, type LampSettings, type Solver, type SimParams, type ViewMode } from './sim';
-import type { BlobCounts } from './sim/blobs';
+import type { BlobCounts, Film } from './sim/blobs';
 
 export type PresetName = 'warm' | 'layers' | 'fast' | 'collide' | 'loaded';
 
@@ -109,6 +109,8 @@ export const hud = reactive({
   loadedSettings: '',
   /** blobs: their number, bounces, merges and forced merges so far, contacts now */
   blobs: 0, bounces: 0, merges: 0, forced: 0, contacts: 0,
+  /** the films draining now, and the number of blobs of each colour (blobs.ts); blobsOn: whether blobs are in use */
+  films: [] as Film[], perColour: [] as number[], blobsOn: true,
   /** pockets of liquid inside the wax filled, and specks of wax taken out, so far */
   bubbles: 0, specks: 0,
 });
@@ -410,6 +412,7 @@ function publishStats(s: Solver, now: number): void {
   hud.dtLimit = m === l.advective ? 'flow speed (CFL)' : m === l.capillary ? 'capillary' : m === l.viscous ? 'viscous' : 'heat conduction';
   hud.heatIn = heatInput(s.p); hud.heatOut = st.heatLoss; hud.heatStored = st.heat / 1000;
   hud.Tmax = st.Tmax; hud.Tmin = st.Tmin;
+  hud.blobsOn = s.blobsOn; hud.films = s.blobsOn ? s.blobs.films : []; hud.perColour = s.blobs.perColour;
   hud.stepsPerFrame = settings.running ? loop.stepsAvg : 0;
   hud.speedRatio = loop.speedAvg;
 }

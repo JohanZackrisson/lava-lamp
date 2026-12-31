@@ -13,6 +13,7 @@ import TensionNow from './TensionNow.vue';
 const presets = Object.entries(PRESETS) as [PresetName, (typeof PRESETS)[PresetName]][];
 const views: { value: ViewMode; label: string }[] = [
   { value: 0, label: 'Liquids' }, { value: 3, label: 'Heat' }, { value: 1, label: 'Vorticity' }, { value: 2, label: 'Speed' },
+  { value: 4, label: 'Blobs' },
 ];
 const resolutions = [
   { value: 64, label: 'Fast (64 cells across)' },

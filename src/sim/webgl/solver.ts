@@ -474,8 +474,9 @@ export class WebGLSim implements Solver {
   // ---------- drawing ----------
 
   render(o: RenderView): void {
+    const drained = this.blobs.drained();
     this.k.run('render', null, {
-      tF: this.F[0], tU: this.U[0], tV: this.V[0], tT: this.T[0], tRange: o.tRange, N: this.gridSize, h: this.h, L: this.p.L, Hs: this.Hs,
+      tF: this.F[0], tU: this.U[0], tV: this.V[0], tT: this.T[0], tRange: o.tRange, drainA: drained.slice(0, 4), drainB: drained.slice(4), N: this.gridSize, h: this.h, L: this.p.L, Hs: this.Hs,
       res: o.res, view: [...o.view, 0], X: 0, th: 0, pivot: [this.p.L / 2, this.Hs / 2], mode: o.mode, wall: o.wall,
       zones: [heatZoneFraction(this.p) * this.Hs, (1 - this.p.coolZone) * this.Hs],
       blobs: this.blobsOn && this.coloursLive ? 1 : 0, tC0: this.C[0][0], tC1: this.C[1][0], tC2: this.C[2][0], tC3: this.C[3][0],

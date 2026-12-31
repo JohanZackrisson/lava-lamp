@@ -34,6 +34,10 @@ const MIN_BLOB = 1;
  */
 export const TINY_BLOB = 30;
 
+/** The liquid film between two touching colours: contact time so far and the time it needs to drain
+ *  (s), and the temperature there (°C). They join when time reaches needs. */
+export interface Film { colours: [number, number]; time: number; needs: number; T: number }
+
 export interface BlobCounts {
   /** blobs now (pieces of at least MIN_BLOB cells) */
   blobs: number;
@@ -73,6 +77,9 @@ export class BlobTracker {
   counts: BlobCounts = { blobs: 0, bounces: 0, merges: 0, forced: 0, contacts: 0, longest: 0, longestNeeds: 0, bubbles: 0, specks: 0 };
   /** colours that hold any wax (the solver skips the others) */
   active: boolean[] = [true, false, false, false];
+  /** films draining now, and the number of blobs of each colour, as of the last round */
+  films: Film[] = [];
+  perColour: number[] = Array(BLOB_COLOURS).fill(0);
   /** contact time so far (s) for each pair of touching colours, "k,j" with k < j */
   private timers = new Map<string, number>();
 
@@ -89,6 +96,7 @@ export class BlobTracker {
     // contacts, their timers, and merges
     const touching = this.contacts(blobs, T);
     let longest = 0, longestNeeds = 0;
+    this.films = [];
     for (const [key, c] of touching) {
       // a tiny blob joins at once
       const rest: [number, number][] = [];
@@ -109,6 +117,7 @@ export class BlobTracker {
         this.timers.delete(key);
       } else {
         this.timers.set(key, t);
+        this.films.push({ colours: key.split(',').map(Number) as [number, number], time: t, needs, T: c.T / c.n });
         if (t / needs > longest / Math.max(longestNeeds, 1e-12)) { longest = t; longestNeeds = needs; }
       }
     }
@@ -135,10 +144,21 @@ export class BlobTracker {
       kept.push(X);
     }
     this.counts.blobs = big.length;
+    this.perColour = this.active.map((_, k) => big.filter(b => b.colour === k).length);
     this.counts.contacts = touching.size;
     this.counts.longest = longest; this.counts.longestNeeds = longestNeeds;
     for (let k = 0; k < BLOB_COLOURS; k++) this.active[k] = C[k].some(v => v > 0);
     return changed;
+  }
+
+  /** How far each film has drained (0 to 1; -1: no contact), by colour pair 01, 02, 03, 12, 13, 23, for drawing. */
+  drained(): number[] {
+    const out: number[] = [];
+    for (let k = 0; k < BLOB_COLOURS; k++) for (let j = k + 1; j < BLOB_COLOURS; j++) {
+      const f = this.films.find(({ colours: [a, b] }) => a === k && b === j);
+      out.push(f ? Math.min(1, f.time / f.needs) : -1);
+    }
+    return out;
   }
 
   /** Connected pieces (8 neighbours) of every colour. */

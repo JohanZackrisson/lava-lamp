@@ -18,8 +18,8 @@ export interface SimStats {
   Tmax: number; Tmin: number;
 }
 
-/** 0: liquids, 1: vorticity overlay, 2: speed overlay, 3: temperature */
-export type ViewMode = 0 | 1 | 2 | 3;
+/** 0: liquids, 1: vorticity overlay, 2: speed overlay, 3: temperature, 4: blob colours and film drainage */
+export type ViewMode = 0 | 1 | 2 | 3 | 4;
 
 export interface RenderView {
   /** canvas size in pixels */

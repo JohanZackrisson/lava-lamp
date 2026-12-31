@@ -42,8 +42,16 @@ describe('blob bookkeeping', () => {
     expect(t.counts.merges).toBe(0);
     expect(t.counts.contacts).toBe(1);
     expect(t.counts.longest).toBeCloseTo(0.9, 6);
+    // what the blob view shows
+    expect(t.films).toHaveLength(1);
+    expect(t.films[0].colours).toEqual([0, 1]);
+    expect(t.drained()[0]).toBeCloseTo(0.9, 6);
+    expect(t.drained().slice(1)).toEqual([-1, -1, -1, -1, -1]);
+    expect(t.perColour).toEqual([1, 1, 0, 0]);
     t.update(C, warm, p, 0.1, 1);                     // 1 s of contact
     expect(t.counts.merges).toBe(1);
+    expect(t.films).toHaveLength(0);
+    expect(t.perColour.reduce((a, b) => a + b)).toBe(1);
     expect(colourOf(C, 12, 20)).toBe(colourOf(C, 24, 20));
     expect(sum(C[0]) + sum(C[1])).toBeCloseTo(v0, 3);
 

@@ -914,6 +914,7 @@ struct View {
   L: f32, Hs: f32, pivot: vec2f,
   nx: i32, ny: i32, mode: i32, blobs: i32,   // blobs: draw where blobs of different colours meet
   tRange: vec2f, zones: vec2f,        // ends of the heat colour scale (°C); tops of the heated zone and bottom of the cooled one (m)
+  drainA: vec4f, drainB: vec2f, _pad: vec2f,   // how far the film of each colour pair has drained (BlobTracker.drained)
 };
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> Fb: array<f32>;
@@ -932,6 +933,17 @@ fn Vat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny)
 fn Tat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny - 1)); return Tb[q.x + q.y * view.nx]; }
 fn Cat(c: vec2i) -> vec4f { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny - 1)); let o = q.x + q.y * view.nx;
   return vec4f(C0b[o], C1b[o], C2b[o], C3b[o]); }
+fn blobColour(k: i32) -> vec3f {
+  return select(select(select(vec3f(0.80, 0.47, 0.65), vec3f(0.0, 0.62, 0.45), k == 2), vec3f(0.34, 0.71, 0.91), k == 1), vec3f(0.90, 0.62, 0.0), k == 0); }
+fn drained(a: i32, b: i32) -> f32 { let k = min(a, b); let j = max(a, b);
+  return select(select(view.drainB.y, select(view.drainB.x, view.drainA.w, j == 2), k == 1), view.drainA[clamp(j - 1, 0, 3)], k == 0); }
+fn largestTwo(v0: vec4f) -> vec2i {
+  var v = v0; var k1 = 0;
+  for (var k = 1; k < 4; k++) { if (v[k] > v[k1]) { k1 = k; } }
+  var k2 = select(0, 1, k1 == 0);
+  for (var k = 0; k < 4; k++) { if (k != k1 && v[k] > v[k2]) { k2 = k; } }
+  return vec2i(k1, k2);
+}
 fn heatColour(t0: f32) -> vec3f {
   let t = clamp(t0, 0.0, 1.0);
   let c0 = vec3f(0.000218, 0.001651, -0.019480); let c1 = vec3f(0.106513, 0.563956, 3.932712);
@@ -987,6 +999,23 @@ fn heatColour(t0: f32) -> vec3f {
     let iso = abs(fract((T - tr.x) / every + 0.5) - 0.5) * every / Tw;
     col = mix(col, vec3f(1.0), 0.25 * (1.0 - smoothstep(0.5, 1.5, iso)));
     col = mix(col, vec3f(0.75, 0.95, 1.0), 0.8 * max(edge, split));
+  } else if (view.mode == 4) {
+    // each blob in its colour, and the film between two touching ones from black (fresh) to white (drained: they join)
+    let own = largestTwo(select(vec4f(f, 0.0, 0.0, 0.0), cc, view.blobs == 1));
+    col = mix(mix(vec3f(0.05, 0.05, 0.07), liquid, 0.18), 0.8 * blobColour(own.x), a);
+    col = mix(col, vec3f(0.0), 0.6 * edge);
+    if (view.blobs == 1) {
+      // the colours within R cells, by distance, to draw the film wide enough to read its shade
+      let R = clamp(3.0 * f32(view.nx) / 128.0, 1.5, 3.0);
+      var s = vec4f(0.0);
+      for (var dy = -2; dy <= 3; dy++) { for (var dx = -2; dx <= 3; dx++) {
+        let k = i + vec2i(dx, dy); let r = q - vec2f(k);
+        if (all(k >= vec2i(0)) && k.x < view.nx && k.y < view.ny) { s += max(1.0 - dot(r, r) / (R * R), 0.0) * Cat(k); }
+      } }
+      let two = largestTwo(s);
+      let d = drained(two.x, two.y); let meet = 2.0 * s[two.y] / max(s[two.x] + s[two.y], 1e-6);
+      if (d >= 0.0) { col = mix(col, vec3f(d), smoothstep(0.1, 0.3, meet) * smoothstep(0.05, 0.3, f)); }
+    }
   } else if (view.mode > 0) {
     let k = vec2i(floor(b / h + 0.5));
     let vort = ((Vat(k) - Vat(k - vec2i(1, 0))) - (Uat(k) - Uat(k - vec2i(0, 1)))) / h;

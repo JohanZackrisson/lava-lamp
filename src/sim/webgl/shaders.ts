@@ -847,10 +847,11 @@ uniform sampler2D tIn; void main(){ o = texelFetch(tIn, ivec2(gl_FragCoord.xy), 
 // ---------- drawing ----------
 // Draws the container: each pixel is mapped into container coordinates, F is sampled
 // bilinearly and the interface is anti-aliased over about one pixel.
-// mode 0: liquids; 1: vorticity overlay; 2: speed overlay.
+// mode 0: liquids; 1: vorticity overlay; 2: speed overlay; 3: temperature; 4: blob colours and film drainage.
 SHADERS.render = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform sampler2D tF, tU, tV, tT; uniform ivec2 N; uniform float h, L, Hs;
+uniform vec4 drainA; uniform vec2 drainB;   // how far the film of each colour pair has drained (BlobTracker.drained)
 uniform sampler2D tC0, tC1, tC2, tC3; uniform int blobs;   // the wax's colours (blobs.ts), when in use
 uniform vec2 tRange;                    // temperatures at the two ends of the heat colour scale (°C)
 uniform vec2 res; uniform vec4 view;    // view = (x0, y0, metres per pixel, -)
@@ -872,6 +873,13 @@ vec3 heatColour(float t){
   const vec3 c3 = vec3(-41.703996,17.436398,44.354145), c4 = vec3(77.162935,-33.402359,-81.807311), c5 = vec3(-71.319428,32.626064,73.209519);
   const vec3 c6 = vec3(25.131126,-12.242669,-23.070325);
   return clamp(c0+t*(c1+t*(c2+t*(c3+t*(c4+t*(c5+t*c6))))), 0.0, 1.0);
+}
+// the blob view's colours (the same as BLOB_SWATCHES in SimulationStage.vue)
+vec3 blobColour(int k){ return k == 0 ? vec3(0.90,0.62,0.0) : k == 1 ? vec3(0.34,0.71,0.91) : k == 2 ? vec3(0.0,0.62,0.45) : vec3(0.80,0.47,0.65); }
+float drained(int a, int b){ int k = min(a,b), j = max(a,b); return k == 0 ? drainA[j-1] : k == 1 ? (j == 2 ? drainA.w : drainB.x) : drainB.y; }
+void largestTwo(vec4 v, out int k1, out int k2){
+  k1 = 0; for (int k=1; k<4; k++) if (v[k] > v[k1]) k1 = k;
+  k2 = k1 == 0 ? 1 : 0; for (int k=0; k<4; k++) if (k != k1 && v[k] > v[k2]) k2 = k;
 }
 void main(){
   vec2 w = view.xy + gl_FragCoord.xy*view.z;            // lab coordinates (m), origin = container centre
@@ -902,11 +910,12 @@ void main(){
   float rim = 1.0 - smoothstep(0.5, 3.5, abs(f-0.5)/fw);
   col = mix(col, vec3(1.0,0.72,0.38), 0.45*rim*a);       // lighter rim where the wax is thin
   col = mix(col, vec3(0.16,0.05,0.08), 0.6*edge);        // thin dark boundary
+  vec4 cs = vec4(f,0,0,0);                               // the colours here
   float split = 0.0;                                     // where two blobs of different colours meet
   if (blobs == 1) {
     vec2 q = b/h - 0.5; ivec2 i0 = clamp(ivec2(floor(q)), ivec2(0), N-2); vec2 fq = clamp(q - vec2(i0), 0.0, 1.0);
     #define BIL(t) mix(mix(texelFetch(t,i0,0).r,texelFetch(t,i0+ivec2(1,0),0).r,fq.x), mix(texelFetch(t,i0+ivec2(0,1),0).r,texelFetch(t,i0+ivec2(1,1),0).r,fq.x), fq.y)
-    vec4 cs = vec4(BIL(tC0), BIL(tC1), BIL(tC2), BIL(tC3));
+    cs = vec4(BIL(tC0), BIL(tC1), BIL(tC2), BIL(tC3));
     #undef BIL
     float m1 = max(max(cs.x,cs.y),max(cs.z,cs.w));
     float m2 = cs.x == m1 ? max(max(cs.y,cs.z),cs.w) : cs.y == m1 ? max(max(cs.x,cs.z),cs.w) : cs.z == m1 ? max(max(cs.x,cs.y),cs.w) : max(max(cs.x,cs.y),cs.z);
@@ -922,6 +931,24 @@ void main(){
     float iso = abs(fract((T - tRange.x)/every + 0.5) - 0.5)*every/max(fwidth(T), 1e-6);
     col = mix(col, vec3(1.0), 0.25*(1.0 - smoothstep(0.5, 1.5, iso)));
     col = mix(col, vec3(0.75,0.95,1.0), 0.8*max(edge, split));
+  } else if (mode == 4) {
+    // each blob in its colour, and the film between two touching ones from black (fresh) to white (drained: they join)
+    int k1, k2; largestTwo(cs, k1, k2);
+    col = mix(mix(vec3(0.05,0.05,0.07), liquid, 0.18), 0.8*blobColour(k1), a);
+    col = mix(col, vec3(0.0), 0.6*edge);
+    if (blobs == 1) {
+      // the colours within R cells, by distance, to draw the film wide enough to read its shade
+      float R = clamp(3.0*float(N.x)/128.0, 1.5, 3.0);
+      vec2 q = b/h - 0.5; ivec2 i0 = ivec2(floor(q)); vec4 s = vec4(0);
+      for (int dy=-2; dy<=3; dy++) for (int dx=-2; dx<=3; dx++) {
+        ivec2 k = i0 + ivec2(dx,dy); vec2 r = q - vec2(k);
+        if (all(greaterThanEqual(k, ivec2(0))) && all(lessThan(k, N)))
+          s += max(1.0 - dot(r,r)/(R*R), 0.0)*vec4(texelFetch(tC0,k,0).r, texelFetch(tC1,k,0).r, texelFetch(tC2,k,0).r, texelFetch(tC3,k,0).r);
+      }
+      largestTwo(s, k1, k2);
+      float d = drained(k1, k2), meet = 2.0*s[k2]/max(s[k1]+s[k2], 1e-6);
+      if (d >= 0.0) col = mix(col, vec3(d), smoothstep(0.1, 0.3, meet)*smoothstep(0.05, 0.3, f));
+    }
   } else if (mode > 0) {
     ivec2 k = ivec2(floor(b/h + 0.5));
     float vort = ((V(k) - V(k-ivec2(1,0))) - (U(k) - U(k-ivec2(0,1))))/h;

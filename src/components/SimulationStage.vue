@@ -11,6 +11,8 @@ const fullLabel = computed(() => isFull.value ? 'Exit full screen' : 'Full scree
 
 onMounted(() => { start(() => canvas.value!).catch(e => console.error(e)); });
 
+// the colours of the blob view, as blobColour in the drawing shaders draws them
+const BLOB_SWATCHES = ['#bb8300', '#4a95bd', '#008361', '#a76589'];
 const exp = (x: number) => x.toExponential(1);
 </script>
 
@@ -20,6 +22,19 @@ const exp = (x: number) => x.toExponential(1);
     <div v-if="hud.error" class="error">{{ hud.error }}</div>
     <div v-if="settings.view === 3" class="legend" aria-label="Heat colour scale">
       <span>{{ HEAT_SCALE[0] }} °C</span><i></i><span>{{ HEAT_SCALE[1] }} °C</span>
+    </div>
+    <div v-if="settings.view === 4" class="legend blobs" aria-label="Blob colours and film drainage">
+      <template v-if="hud.blobsOn">
+        <div><template v-for="(n, k) in hud.perColour" :key="k"><span v-if="n"><b :style="{ background: BLOB_SWATCHES[k] }"></b>{{ n }} {{ n > 1 ? 'blobs' : 'blob' }}</span></template></div>
+        <div>film: new <i class="film"></i> drained</div>
+        <div v-for="f in hud.films" :key="f.colours.join()">
+          <b :style="{ background: BLOB_SWATCHES[f.colours[0]] }"></b><b :style="{ background: BLOB_SWATCHES[f.colours[1]] }"></b>
+          {{ Math.floor(100 * f.time / f.needs) }}% drained, {{ f.time.toFixed(1) }} of {{ f.needs.toFixed(1) }} s at {{ f.T.toFixed(1) }} °C
+        </div>
+        <div v-if="!hud.films.length">no blobs touching</div>
+        <div>{{ hud.merges }} merged, {{ hud.bounces }} bounced</div>
+      </template>
+      <div v-else>Film drainage time is off: all the wax is one body</div>
     </div>
     <div id="stagebtns">
       <button id="fs" title="Full screen (F)" @click="toggle">{{ fullLabel }}</button>

@@ -46,7 +46,9 @@ behaves like a real lamp.
     with no heating or cooling.
 - **Snapshots and settings files.** A run can be remembered in the browser or saved to a file and
   carried on later, and the settings of a lamp can be saved and loaded as a preset.
-- **Views:** liquids, heat, vorticity and speed, at a chosen playback speed and in full screen.
+- **Views:** liquids, heat, vorticity, speed and blobs, at a chosen playback speed and in full
+  screen. The blob view draws each blob in the colour the solver keeps it in, and the film between
+  two touching blobs from black (new) to white (drained: they join), with the times beside it.
 
 ### Milestones
 
