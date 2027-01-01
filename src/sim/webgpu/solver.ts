@@ -308,7 +308,7 @@ export class WebGPUSim implements Solver {
       heatReduce: H.slice(1).map((S, i) => this.bind('reduce', { red: S.uniform!, In: H[i].buf, Out: S.buf })),
       bodiesInit: this.bind('bodiesInit', { grid, params, Fs: Fnew, Rout: this.R[0] }),
       bodiesStep: [this.bind('bodiesStep', { grid, Rin: this.R[0], Rout: this.R[1] }), this.bind('bodiesStep', { grid, Rin: this.R[1], Rout: this.R[0] })],
-      curvature: this.bind('curvature', { grid, params, Fs: Fnew, Ft: Fnew, Rs: this.R[SMALL_BODY % 2], Kout: this.Kraw }),
+      curvature: this.bind('curvature', { grid, params, Fs: Fnew, Rs: this.R[SMALL_BODY % 2], Kout: this.Kraw }),
       curvatureFill: this.bind('curvatureFill', { grid, Kin: this.Kraw, Fs: Fnew, Kout: this.K }),
       beta: this.bind('beta', { grid, params, Fs: Fnew, Ts: this.T[1], BetaX: L0.bx, BetaY: L0.by }),
       coarsenBeta: this.levels.slice(1).map((L, i) =>
@@ -337,7 +337,7 @@ export class WebGPUSim implements Solver {
           sweep: { first: { x: cs('x', Ck[0], Ck[1]), y: cs('y', Ck[0], Ck[1]) }, second: { x: cs('x', Ck[1], Ck[2]), y: cs('y', Ck[1], Ck[2]) } },
           copy: this.bind('copy', { grid, Src: Ck[2], Dst: Ck[0] }),
           bodiesInit: this.bind('bodiesInit', { grid, params, Fs: Ck[2], Rout: this.R[0] }),
-          curvature: this.bind('curvature', { grid, params, Fs: Ck[2], Ft: F[2], Rs: this.R[SMALL_BODY % 2], Kout: this.Kraw }),
+          curvature: this.bind('curvature', { grid, params, Fs: Ck[2], Rs: this.R[SMALL_BODY % 2], Kout: this.Kraw }),
           curvatureFill: this.bind('curvatureFill', { grid, Kin: this.Kraw, Fs: Ck[2], Kout: this.K }),
           tension: [this.variants.redZero, this.variants.red].map(variant =>
             this.bind('tension', { grid, params, variant, Cs: Ck[2], Ks: this.K, Ts: this.T[1], Film: this.film, Ten: this.Ten })),

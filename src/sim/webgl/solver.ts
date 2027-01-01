@@ -253,7 +253,7 @@ export class WebGLSim implements Solver {
 
     if (blobs) this.colourTension(Fnew);
     else {
-      this.curvature(Fnew, Fnew);
+      this.curvature(Fnew);
     }
     this.densityCoefficients(Fnew, dt);
 
@@ -305,12 +305,12 @@ export class WebGLSim implements Solver {
     return out;
   }
 
-  /** Curvature of the wax F (one colour, Ft all of them) into K: find its bodies, then the curvature. */
-  private curvature(F: Texture, Ft: Texture): void {
+  /** Curvature of the wax F (one colour or all of it) into K: find its bodies, then the curvature. */
+  private curvature(F: Texture): void {
     const k = this.k, N = this.gridSize, h = this.h, R = this.R;
     k.run('bodiesInit', R[0], { N, h, tF: F, wetting: this.p.wetting });
     for (let s = 0; s < SMALL_BODY; s++) { k.run('bodiesStep', R[1], { N, h, tR: R[0] }); R.reverse(); }
-    k.run('curvature', this.Kraw, { N, h, tF: F, tFt: Ft, tR: R[0], wetting: this.p.wetting, bottomWet: this.p.bottomWetting ?? 0 });
+    k.run('curvature', this.Kraw, { N, h, tF: F, tR: R[0], wetting: this.p.wetting, bottomWet: this.p.bottomWetting ?? 0 });
     k.run('curvatureFill', this.K, { N, h, tK: this.Kraw, tF: F, tR: R[0] });
   }
 
@@ -319,7 +319,7 @@ export class WebGLSim implements Solver {
     const k = this.k, N = this.gridSize, h = this.h, p = this.p;
     let first = true;
     const add = (Fs: Texture, whole: number) => {
-      this.curvature(Fs, Ftotal);
+      this.curvature(Fs);
       k.run('tension', this.Ten[1], { N, h, tC: Fs, tK: this.K, tT: this.T[0], tTen: this.Ten[0], accumulate: first ? 0 : 1,
         tFilm: this.film, now: this.time - this.filmTime, whole, sigma: p.sigma, sigSlope: p.sigmaSlope, Tmu: p.Tmu });
       this.Ten.reverse();
@@ -527,7 +527,7 @@ export class WebGLSim implements Solver {
     try {
       const vof = time(() => this.advectInterface(dt, false));
       const curvature = time(() => {
-        this.curvature(this.F[0], this.F[0]);
+        this.curvature(this.F[0]);
       });
       const coefficients = time(() => this.densityCoefficients(this.F[0], dt));
       const momentum = time(() => this.momentum({ U: this.U[0], V: this.V[0], Ubase: this.U[0], Vbase: this.V[0], F: this.F[0], wOld: 0, wNew: 1, dt, t: this.time, Uout: this.U[1], Vout: this.V[1] }));

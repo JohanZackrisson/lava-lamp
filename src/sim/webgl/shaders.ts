@@ -1,7 +1,7 @@
 // GLSL fragment shaders of the WebGL2 solver. Each one computes one output texture
 // (one value per pixel = per grid cell or face). See solver.ts for the order they run in.
 
-import { DIRECT_SOLVE_CELLS, FLOOR_REACH, SMALL_BODY, SMALL_FIT, SMALL_FIT_SIGMA } from '../physics';
+import { DIRECT_SOLVE_CELLS, SMALL_BODY, SMALL_FIT, SMALL_FIT_SIGMA } from '../physics';
 
 type Axis = 'x' | 'y';
 
@@ -384,27 +384,14 @@ void main(){
 
   curvature: HEADER + PLIC + BODIES + `
 #define FIT ${SMALL_FIT}
-#define FLOOR_REACH ${FLOOR_REACH}
 uniform sampler2D tF;
-uniform sampler2D tFt;   // all wax (tF: this colour's)
 uniform sampler2D tR;    // the bodies (bodiesInit)
 uniform float wetting, bottomWet;
 // Cells beyond the walls hold liquid in proportion to the wetting (0: a copy of the cell inside,
 // so the surface meets the wall at 90°; 1: all liquid, so it meets the wall at 180° and wax is
 // pulled off the glass). Below the bottom the wax wets instead, as far as bottomWet (1: all wax,
 // so the wax meets the bottom at a small angle and spreads on it). Only curvature sees these values.
-// Where wax of another colour stands on the floor within FLOOR_REACH cells, this colour doesn't spread
-// there (90° instead). Otherwise both blobs were pulled over the same floor cells, which no state
-// satisfies: they threw each other off them again and again, and kept a small blob in a corner jumping.
-float floorWet = 0.0;   // bottomWet as it holds near this cell (set first in main)
-float floorWetting(ivec2 c){
-  if (c.y > 3) return bottomWet;                                // no column or normal reaches the floor
-  float other = 0.0;
-  for (int j=0; j<=2; j++) for (int i=max(c.x-FLOOR_REACH,0); i<=min(c.x+FLOOR_REACH,N.x-1); i++)
-    other = max(other, texelFetch(tFt,ivec2(i,j),0).r - texelFetch(tF,ivec2(i,j),0).r);
-  return bottomWet*(1.0 - clamp(other, 0.0, 1.0));
-}
-float ghost(ivec2 c, float f){ return c.y < 0 ? f + (1.0-f)*floorWet : f*(1.0-wetting); }
+float ghost(ivec2 c, float f){ return c.y < 0 ? f + (1.0-f)*bottomWet : f*(1.0-wetting); }
 float Fc(ivec2 c){
   float f = clamp(cellAt(tF,c),0.0,1.0);
   bool inside = all(greaterThanEqual(c, ivec2(0))) && all(lessThan(c, N));
@@ -477,7 +464,6 @@ float fittedCurvature(ivec2 c, vec2 m, vec4 body, bool wax){
 }
 void main(){
   ivec2 c = ivec2(gl_FragCoord.xy);
-  floorWet = floorWetting(c);
   float fmin = 1.0, fmax = 0.0;
   for (int dy=-1; dy<=1; dy++) for (int dx=-1; dx<=1; dx++){ float f = Fc(c+ivec2(dx,dy)); fmin=min(fmin,f); fmax=max(fmax,f); }
   if (fmax - fmin < 1e-4) { o = vec4(0); return; }            // no interface nearby

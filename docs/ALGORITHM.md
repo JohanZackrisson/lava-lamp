@@ -100,8 +100,6 @@ The interfacial tension pulls on the surface in proportion to its curvature.
   while it touches another blob; against the glass, its face on the glass counts as surface too,
   and only the push along the glass is taken out. On the floor the fit doesn't apply, because it
   knows nothing of the angle at which the wax meets the floor (`tests/gpu/corner.test.ts`).
-- **Two blobs on the floor:** wax spreads on the floor, except within 4 cells of another blob
-  standing there. Otherwise both were pulled over the same cells and kept throwing each other off.
 
 The force is applied as balanced-force CSF (continuum surface force). It enters the momentum
 equation exactly the way the pressure gradient does, so a drop at rest stays nearly at rest:
