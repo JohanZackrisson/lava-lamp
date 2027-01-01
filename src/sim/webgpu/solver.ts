@@ -41,6 +41,10 @@ interface BindGroups {
   copyF: Bound;
   /** blobs: per colour its sweeps, copy back, curvature and tension (first colour / later ones) */
   colours: { sweep: Record<'first' | 'second', Record<'x' | 'y', Bound>>; copy: Bound; bodiesInit: Bound; curvature: Bound; curvatureFill: Bound; tension: Bound[] }[];
+  /** ... and of the wax as a whole, where a film between blobs has opened */
+  openTension: Bound;
+  /** the stress in the films between blobs (KERNELS.filmStress) */
+  filmStress: Bound;
   sumColours: Bound;
   momentumBlobs: Bound[][];
   stats: Bound; reduce: Bound[];
@@ -93,6 +97,10 @@ export class WebGPUSim implements Solver {
   /** removes pockets and specks too small for the grid (inclusions.ts), in the same rounds */
   private inclusions!: InclusionRemover;
   private coloursLive = false;
+  /** blobs: the films between them (BlobTracker.film), as of simulated time filmTime: for the tension and for drawing */
+  private film!: GPUBuffer;
+  private filmTexture: GPUTexture | null = null;
+  private filmTime = 0;
   levels: Level[] = [];
   reduction: ReductionStage[] = [];
   heatReduction: ReductionStage[] = [];
@@ -186,6 +194,10 @@ export class WebGPUSim implements Solver {
     this.Ten = B(2 * (nx + 1) * (ny + 1));
     this.blobs = new BlobTracker(nx, ny);
     this.inclusions = new InclusionRemover(nx, ny);
+    this.film = B(2 * nx * ny);
+    this.filmTexture?.destroy();
+    this.filmTexture = this.dev.createTexture({ size: [nx, ny], format: 'rg32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+    this.uploadFilm();
     this.P = B(nx * ny);
     const sizes = multigridLevels(nx, ny, h, Math.min(p.coarseCells, SMALL_SOLVE_CELLS));
     this.levels = sizes.map((L, l) => {
@@ -237,8 +249,16 @@ export class WebGPUSim implements Solver {
     this.setColours(f.C ? Array.from({ length: BLOB_COLOURS }, (_, c) => f.C!.subarray(c * f.F.length, (c + 1) * f.F.length)) : null, f.F);
     this.V0 = f.F.reduce((a, b) => a + b, 0);
     this.time = s.time; this.steps = s.steps;
+    if (f.W) { this.blobs.restoreFilm(f.W); this.uploadFilm(); }
     this.stats = { ...this.stats, vol1: this.V0, vol0: this.V0 };
     this.computeStatsAsync();
+  }
+
+  private uploadFilm(): void {
+    const { nx, ny } = this, film = this.blobs.film;
+    this.dev.queue.writeBuffer(this.film, 0, film);
+    this.dev.queue.writeTexture({ texture: this.filmTexture! }, film, { bytesPerRow: 8 * nx }, [nx, ny]);
+    this.filmTime = this.time;
   }
 
   private bind(kernel: string, resources: Record<string, GPUBuffer>): Bound {
@@ -286,9 +306,9 @@ export class WebGPUSim implements Solver {
       copyT: this.bind('copy', { grid, Src: T[1], Dst: T[0] }),
       heatStats: this.bind('heatStats', { grid, params, Ts: T[0], Fs: F[0], Out: H[0].buf }),
       heatReduce: H.slice(1).map((S, i) => this.bind('reduce', { red: S.uniform!, In: H[i].buf, Out: S.buf })),
-      bodiesInit: this.bind('bodiesInit', { grid, Fs: Fnew, Ft: Fnew, Rout: this.R[0] }),
+      bodiesInit: this.bind('bodiesInit', { grid, params, Fs: Fnew, Rout: this.R[0] }),
       bodiesStep: [this.bind('bodiesStep', { grid, Rin: this.R[0], Rout: this.R[1] }), this.bind('bodiesStep', { grid, Rin: this.R[1], Rout: this.R[0] })],
-      curvature: this.bind('curvature', { grid, params, Fs: Fnew, Rs: this.R[SMALL_BODY % 2], Kout: this.Kraw }),
+      curvature: this.bind('curvature', { grid, params, Fs: Fnew, Ft: Fnew, Rs: this.R[SMALL_BODY % 2], Kout: this.Kraw }),
       curvatureFill: this.bind('curvatureFill', { grid, Kin: this.Kraw, Fs: Fnew, Kout: this.K }),
       beta: this.bind('beta', { grid, params, Fs: Fnew, Ts: this.T[1], BetaX: L0.bx, BetaY: L0.by }),
       coarsenBeta: this.levels.slice(1).map((L, i) =>
@@ -316,13 +336,15 @@ export class WebGPUSim implements Solver {
         return {
           sweep: { first: { x: cs('x', Ck[0], Ck[1]), y: cs('y', Ck[0], Ck[1]) }, second: { x: cs('x', Ck[1], Ck[2]), y: cs('y', Ck[1], Ck[2]) } },
           copy: this.bind('copy', { grid, Src: Ck[2], Dst: Ck[0] }),
-          bodiesInit: this.bind('bodiesInit', { grid, Fs: Ck[2], Ft: F[2], Rout: this.R[0] }),
-          curvature: this.bind('curvature', { grid, params, Fs: Ck[2], Rs: this.R[SMALL_BODY % 2], Kout: this.Kraw }),
+          bodiesInit: this.bind('bodiesInit', { grid, params, Fs: Ck[2], Rout: this.R[0] }),
+          curvature: this.bind('curvature', { grid, params, Fs: Ck[2], Ft: F[2], Rs: this.R[SMALL_BODY % 2], Kout: this.Kraw }),
           curvatureFill: this.bind('curvatureFill', { grid, Kin: this.Kraw, Fs: Ck[2], Kout: this.K }),
           tension: [this.variants.redZero, this.variants.red].map(variant =>
-            this.bind('tension', { grid, params, variant, Cs: Ck[2], Ks: this.K, Ts: this.T[1], Ten: this.Ten })),
+            this.bind('tension', { grid, params, variant, Cs: Ck[2], Ks: this.K, Ts: this.T[1], Film: this.film, Ten: this.Ten })),
         };
       }),
+      openTension: this.bind('tension', { grid, params, variant: this.variants.black, Cs: Fnew, Ks: this.K, Ts: this.T[1], Film: this.film, Ten: this.Ten }),
+      filmStress: this.bind('filmStress', { grid, params, U: U[0], V: V[0], Fs: Fnew, Ts: this.T[1], Film: this.film, Ten: this.Ten }),
       sumColours: this.bind('sumColours', { grid, C0: this.C[0][2], C1: this.C[1][2], C2: this.C[2][2], C3: this.C[3][2], Fout: F[2] }),
       momentumBlobs: [0, 1].map(k => {
         const [Ueval, Veval] = k ? [U[2], V[2]] : [U[0], V[0]];
@@ -374,13 +396,17 @@ export class WebGPUSim implements Solver {
     const blobs = this.blobsOn && this.coloursLive, min = this.p.freezeF ? 0 : this.p.minBubble;
     if (!blobs && !(min > 0)) return this.blobs.counts;
     const generation = this.generation, n = this.nx * this.ny;
-    const [C, T] = await Promise.all([
+    const live = this.blobs.filmLive, read = blobs && this.blobs.active.filter(a => a).length > 1, flow = (b: GPUBuffer) => read ? this.readBuffer(b) : null;
+    const [C, T, U, V, P] = await Promise.all([
       blobs ? this.readColours() : this.readBuffer(this.F[0]).then(F => [F.slice(0, n)]),
       this.readBuffer(this.T[0]).then(T => T.slice(0, n)),
+      flow(this.U[0]), flow(this.V[0]), flow(this.P),
     ]);
     if (generation !== this.generation) return this.blobs.counts;
     const removed = this.inclusions.update(C, T, min);
-    const sorted = blobs && this.blobs.update(C, T, this.p, elapsed, this.umax * this.p.blobEvery / this.h);
+    const sorted = blobs && this.blobs.update(C, T, this.p, elapsed, this.umax * this.p.blobEvery / this.h,
+      U && V && P ? { U, V, P, h: this.h } : undefined);
+    if (blobs && (live || this.blobs.filmLive)) this.uploadFilm();
     if (removed || sorted) {
       const F = blobs ? totalWax(C, n) : new Float32Array(C[0]);
       if (blobs) this.setColours(C, F);
@@ -406,10 +432,10 @@ export class WebGPUSim implements Solver {
     a.set([p.hWall, p.hCap, p.hFan, 0], 32);
     a.set([th.k1, th.k2, th.rc1, th.rc2], 36);
     a.set([p.beta1, p.beta2, p.Tref, p.meltShrink ?? 0], 40);
-    a.set([p.rho1 - rho0, p.rho2 - rho0, 0, 0], 44);
+    a.set([p.rho1 - rho0, p.rho2 - rho0, p.filmSuction ?? 1, 0], 44);
     a.set([p.Tsolid, p.Tliquid, th.latV, p.mushC], 48);
     a.set([p.mushEps, p.Tmu, p.muSlope1, p.muSlope2], 52);
-    a.set([p.sigmaSlope, p.wallFilm ?? 0, p.bottomWetting ?? 0, 0], 56);
+    a.set([p.sigmaSlope, p.wallFilm ?? 0, p.bottomWetting ?? 0, this.time - this.filmTime], 56);
     this.dev.queue.writeBuffer(this.paramsUniform, 0, a);
   }
 
@@ -450,6 +476,13 @@ export class WebGPUSim implements Solver {
       this.dispatch(pass, c.tension[first ? 0 : 1], nx + 1, ny + 1);
       first = false;
     });
+    if (this.blobs.openings.length) {
+      const bg = this.bg;
+      this.encodeBodies(pass, bg.bodiesInit);
+      this.dispatch(pass, bg.curvature, nx, ny); this.dispatch(pass, bg.curvatureFill, nx, ny);
+      this.dispatch(pass, bg.openTension, nx + 1, ny + 1);
+    }
+    if (this.blobs.filmLive && !first && (this.p.filmSuction ?? 1) > 0) this.dispatch(pass, this.bg.filmStress, nx + 1, ny + 1);
   }
 
   /**
@@ -673,10 +706,11 @@ export class WebGPUSim implements Solver {
         primitive: { topology: 'triangle-list' },
       });
     }
-    this.viewUniform = this.buffer(20, UNIFORM());
+    this.viewUniform = this.buffer(24, UNIFORM());
     this.renderBindGroup = this.dev.createBindGroup({
       layout: this.renderPipeline.getBindGroupLayout(0),
-      entries: [this.viewUniform, this.F[0], this.U[0], this.V[0], this.T[0], ...this.C.map(c => c[0])].map((buffer, i) => ({ binding: i, resource: { buffer } })),
+      entries: [this.viewUniform, this.F[0], this.U[0], this.V[0], this.T[0], ...this.C.map(c => c[0])].map((buffer, i): GPUBindGroupEntry => ({ binding: i, resource: { buffer } }))
+        .concat({ binding: 9, resource: this.filmTexture!.createView() }),
     });
   }
 
@@ -687,7 +721,8 @@ export class WebGPUSim implements Solver {
     this.dev.queue.writeBuffer(this.viewUniform!, 0, packUniform([
       f(o.res[0]), f(o.res[1]), f(o.view[0]), f(o.view[1]), f(o.view[2]), f(0), f(0), f(o.wall),
       f(p.L), f(this.Hs), f(p.L / 2), f(this.Hs / 2), this.nx, this.ny, o.mode, this.blobsOn && this.coloursLive ? 1 : 0,
-      f(o.tRange[0]), f(o.tRange[1]), f(heatZoneFraction(p) * this.Hs), f((1 - p.coolZone) * this.Hs)]));
+      f(o.tRange[0]), f(o.tRange[1]), f(heatZoneFraction(p) * this.Hs), f((1 - p.coolZone) * this.Hs),
+      f(this.time - this.filmTime), f(0), f(0), f(0)]));
     const enc = this.dev.createCommandEncoder();
     const rp = enc.beginRenderPass({
       colorAttachments: [{

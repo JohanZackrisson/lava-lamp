@@ -39,6 +39,13 @@ export interface SimParams {
    * mergeTime). 0: the wax is one field and touching wax joins at once.
    */
   filmDrainage: number;
+  /**
+   * How fast a broken film opens from the spot where it broke, as a multiple of openingSpeed in
+   * blobs.ts (1 if not set). 0: all of the film opens at once.
+   */
+  filmOpening?: number;
+  /** how strongly the film between two blobs resists being pulled apart or sheared (filmStress; 1 if not set, 0: off) */
+  filmSuction?: number;
   /** surfactant on the wax surfaces, 0 (clean) to 1: stretches the film drainage time (mergeTime) */
   surfactant: number;
   /** how often the blobs are sorted out (s of simulated time) */
@@ -162,6 +169,9 @@ export const SMALL_BODY = 10;
  */
 export const SMALL_FIT = 5;
 export const SMALL_FIT_SIGMA = '2.5';
+/** Wax spreads on the bottom (bottomWetting) only where no other blob stands within this many cells (both
+ *  engines' curvature kernels). 2 let the blobs still meet; 8 took over floor that was free. */
+export const FLOOR_REACH = 4;
 
 export const DEFAULTS: SimParams = {
   // container (m): width L, height H, and grid resolution (cells across the width)
@@ -174,7 +184,7 @@ export const DEFAULTS: SimParams = {
   wetting: 1,                  // the glycol-water liquid wets the glass; the wax does not
   bottomWetting: 1,            // but the wax wets the bottom: it meets it at a small angle and spreads
   wallFilm: 0.1,               // enough to lift a drop resting against the glass off it in about 2 s
-  filmDrainage: 1, surfactant: 0.15, blobEvery: 0.1,  // surfactant 0.15: films drain 5.5× slower than clean
+  filmDrainage: 1, filmOpening: 1, filmSuction: 1, surfactant: 0.15, blobEvery: 0.1,  // surfactant 0.15: films drain 5.5× slower than clean
   minBubble: 3,                // a pocket or speck under 3 cells of volume is removed
   g: 9.81,
 

@@ -1,7 +1,7 @@
 // WGSL compute kernels of the WebGPU solver, plus the drawing shader. Each kernel lists its
 // bindings as [name, kind]; the solver creates bind groups from the same lists by name.
 
-import { SMALL_SOLVE_CELLS, SMALL_BODY, SMALL_FIT, SMALL_FIT_SIGMA } from '../physics';
+import { FLOOR_REACH, SMALL_SOLVE_CELLS, SMALL_BODY, SMALL_FIT, SMALL_FIT_SIGMA } from '../physics';
 
 type Axis = 'x' | 'y';
 export type BindingKind = 'grid' | 'params' | 'level' | 'reduce' | 'variant' | 'read' | 'write' | 'read4' | 'write4';
@@ -30,10 +30,10 @@ struct Params {               // rewritten before every step
   heatB: vec4f,               // hWall, hCap, hFan, -
   heatC: vec4f,               // k1, k2, rho1·cp1, rho2·cp2
   buoy: vec4f,                // beta1, beta2 (expansion, 1/K), Tref, meltShrink
-  dev: vec4f,                 // rho1 - rho0, rho2 - rho0 (densities at Tref minus the reference density), -, -
+  dev: vec4f,                 // rho1 - rho0, rho2 - rho0 (densities at Tref minus the reference density), filmSuction, -
   wax: vec4f,                 // Tsolid, Tliquid, rho1·latent (J/m³), mushC
   wax2: vec4f,                // mushEps, Tmu, muSlope1, muSlope2
-  wax3: vec4f,                // sigmaSlope, wallFilm, bottomWetting, -
+  wax3: vec4f,                // sigmaSlope, wallFilm, bottomWetting, time since the films were set
 };
 struct Level { nx: i32, ny: i32, coarseNx: i32, coarseNy: i32, h: f32, _pad: f32, sorOmega: f32, _pad2: f32 };
 struct Reduce { nx: i32, ny: i32, inNx: i32, inNy: i32 };
@@ -384,16 +384,13 @@ fn packR(r: vec2f) -> f32 { return r.x * 4096.0 + r.y; }
 fn smallBody(r: vec2f) -> bool { return r.x >= 0.0 && r.x != LARGE; }
 `;
 KERNELS.bodiesInit = {
-  bindings: [['grid', 'grid'], ['Fs', 'read'], ['Ft', 'read'], ['Rout', 'write4']],
+  bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Rout', 'write4']],
   src: BODIES + onGrid(`
   if (c.x >= nx || c.y >= ny) { return; }
   let o = c.x + c.y * nx;
-  let f = Fs[o]; var other = 0.0;
-  for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
-    let q = c + vec2i(dx, dy);
-    if (all(q >= vec2i(0)) && q.x < nx && q.y < ny) { other = max(other, Ft[q.x + q.y * nx] - Fs[q.x + q.y * nx]); }
-  } }
-  let r = select(vec2f(packR(vec2f(f32(c.x), f32(c.x))), packR(vec2f(f32(c.y), f32(c.y)))), vec2f(LARGE), other > 0.02);
+  let f = Fs[o];
+  let wall = c.y == 0 || (params.wall.x < 0.5 && (c.x == 0 || c.x == nx - 1 || c.y == ny - 1));
+  let r = select(vec2f(packR(vec2f(f32(c.x), f32(c.x))), packR(vec2f(f32(c.y), f32(c.y)))), vec2f(LARGE), wall);
   Rout[o] = vec4f(select(vec2f(-1.0), r, f > 0.01), select(vec2f(-1.0), r, f < 0.99));`),
 };
 KERNELS.bodiesStep = {
@@ -418,10 +415,19 @@ fn grow(a: vec2f, b: vec2f) -> vec2f {
 };
 
 KERNELS.curvature = {
-  bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Rs', 'read4'], ['Kout', 'write4']],
+  bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Ft', 'read'], ['Rs', 'read4'], ['Kout', 'write4']],
   src: CELL_AT + PLIC + BODIES + `
 // cells beyond the walls hold liquid in proportion to the wetting, below the bottom wax (see the WebGL kernel)
-fn ghost(c: vec2i, f: f32) -> f32 { return select(f * (1.0 - params.wall.x), f + (1.0 - f) * params.wax3.z, c.y < 0); }
+var<private> floorWet: f32;   // the bottom's wetting near this cell (set first in main)
+fn floorWetting(c: vec2i) -> f32 {   // none where another blob stands on the floor (see the WebGL kernel)
+  if (c.y > 3) { return params.wax3.z; }
+  var other = 0.0;
+  for (var j = 0; j <= 2; j++) { for (var i = max(c.x - ${FLOOR_REACH}, 0); i <= min(c.x + ${FLOOR_REACH}, grid.nx - 1); i++) {
+    other = max(other, Ft[i + j * grid.nx] - Fs[i + j * grid.nx]);
+  } }
+  return params.wax3.z * (1.0 - clamp(other, 0.0, 1.0));
+}
+fn ghost(c: vec2i, f: f32) -> f32 { return select(f * (1.0 - params.wall.x), f + (1.0 - f) * floorWet, c.y < 0); }
 fn Fc(c: vec2i) -> f32 {
   let f = clamp(cellAt(c), 0.0, 1.0);
   let inside = all(c >= vec2i(0)) && c.x < grid.nx && c.y < grid.ny;
@@ -453,6 +459,15 @@ fn segment(q: vec2i, c: vec2i) -> vec3f {
   let p = vec2f(select(r.x, 1.0 - r.x, m.x < 0.0), select(r.y, 1.0 - r.y, m.y < 0.0)) + vec2f(q - c) - 0.5;
   return vec3f(p, len);
 }
+// the same for wax against wetted side glass or cap: the cell's face on the wall (see the WebGL kernel)
+fn glassSegment(q: vec2i, c: vec2i) -> vec3f {
+  let wet = params.wall.x;
+  if (wet <= 0.0 || cellAt(q) < 0.5 || any(q < vec2i(0)) || q.x >= grid.nx || q.y >= grid.ny) { return vec3f(0.0); }
+  var p: vec2f;
+  if (q.x == 0) { p = vec2f(-0.5, 0.0); } else if (q.x == grid.nx - 1) { p = vec2f(0.5, 0.0); }
+  else if (q.y == grid.ny - 1) { p = vec2f(0.0, 0.5); } else { return vec3f(0.0); }
+  return vec3f(p + vec2f(q - c), wet);
+}
 fn idxR(c: vec2i) -> i32 { let q = clamp(c, vec2i(0), vec2i(grid.nx - 1, grid.ny - 1)); return q.x + q.y * grid.nx; }
 // curvature at c of a small body from a circle fitted to the nearby PLIC segments (see the WebGL kernel); 0: none fits
 fn fittedCurvature(c: vec2i, m: vec2f, h: f32, body: vec2f, wax: bool) -> f32 {
@@ -465,7 +480,8 @@ fn fittedCurvature(c: vec2i, m: vec2f, h: f32, body: vec2f, wax: bool) -> f32 {
     let q = c + vec2i(dx, dy);
     let bq = Rs[idxR(q)];
     if (any(select(bq.zw, bq.xy, wax) != body)) { continue; }   // only this body's own interface
-    let sg = segment(q, c);
+    var sg = segment(q, c);
+    if (sg.z <= 0.0 && wax) { sg = glassSegment(q, c); }
     if (sg.z <= 0.0) { continue; }
     let p = sg.xy; let z = dot(p, p);
     let t = max(0.0, 1.0 - z / f32(R * R));
@@ -488,10 +504,11 @@ fn fittedCurvature(c: vec2i, m: vec2f, h: f32, body: vec2f, wax: bool) -> f32 {
 ` + onGrid(`
   if (c.x >= nx || c.y >= ny) { return; }
   let o = c.x + c.y * nx;
+  floorWet = floorWetting(c);
   var fmin = 1.0; var fmax = 0.0;
   for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) { let f = Fc(c + vec2i(dx, dy)); fmin = min(fmin, f); fmax = max(fmax, f); } }
   if (fmax - fmin < 1e-4) { Kout[o] = vec4f(0.0); return; }
-  // a body at most SMALL cells across, touching no other wax: the curvature of a circle fitted to its
+  // a body at most SMALL cells across, not standing on the floor: the curvature of a circle fitted to its
   // interface near this cell, or if none fits, of the circle of its area; decided per body (see the WebGL kernel)
   let S = ${SMALL_BODY};
   var body = vec4f(-1.0); var wax = false; var pocket = false;
@@ -557,7 +574,7 @@ fn fittedCurvature(c: vec2i, m: vec2f, h: f32, body: vec2f, wax: bool) -> f32 {
 KERNELS.curvatureFill = {
   // and on a small body (K.w > 0) takes out the part of the fitted curvature that pushes it as a whole (see the WebGL kernel)
   bindings: [['grid', 'grid'], ['Kin', 'read4'], ['Fs', 'read'], ['Kout', 'write4']],
-  src: CELL_AT + `
+  src: CELL_AT + BODIES + `
 fn gradF(q: vec2i) -> vec2f { return 0.5 * vec2f(cellAt(q + vec2i(1, 0)) - cellAt(q - vec2i(1, 0)), cellAt(q + vec2i(0, 1)) - cellAt(q - vec2i(0, 1))); }
 ` + onGrid(`
   if (c.x >= nx || c.y >= ny) { return; }
@@ -578,7 +595,10 @@ fn gradF(q: vec2i) -> vec2f { return 0.5 * vec2f(cellAt(q + vec2i(1, 0)) - cellA
     let det = mxx * myy - mxy * mxy;
     let g = gradF(c); let gl = length(g);
     if (det > 1e-12 && gl > 1e-6) {
-      let b = vec2f(myy * r.x - mxy * r.y, mxx * r.y - mxy * r.x) / det;
+      var b = vec2f(myy * r.x - mxy * r.y, mxx * r.y - mxy * r.x) / det;
+      let x = unpackR(k.y - 1.0); let y = unpackR(k.z - 1.0);
+      let side = x.x == 0.0 || x.y == f32(nx - 1); let lid = y.x == 0.0 || y.y == f32(ny - 1);
+      if (side) { b = vec2f(0.0, select(r.y / myy, 0.0, lid)); } else if (lid) { b = vec2f(r.x / mxx, 0.0); }
       k.x -= dot(b, g / gl);
     }
     Kout[o] = vec4f(k.x, 1.0, 1.0, k.w); return;
@@ -715,13 +735,16 @@ KERNELS.sumColours = {
   Fout[o] = max(max(max(a, b), max(d, e)), min(((a + b) + d) + e, 1.0));`),
 };
 // one colour's surface tension on the faces, added to Ten (variant.zeroGuess = 1: the first colour,
-// which overwrites); Ten holds (x face, y face) for each node of (nx + 1) × (ny + 1)
+// which overwrites; variant.color = 1: the wax as a whole, where the films have opened; Film:
+// BlobTracker.film, params.wax3.w: the time since it was set); Ten holds (x face, y face) for each node of (nx + 1) × (ny + 1)
 KERNELS.tension = {
-  bindings: [['grid', 'grid'], ['params', 'params'], ['variant', 'variant'], ['Cs', 'read'], ['Ks', 'read4'], ['Ts', 'read'], ['Ten', 'write']],
+  bindings: [['grid', 'grid'], ['params', 'params'], ['variant', 'variant'], ['Cs', 'read'], ['Ks', 'read4'], ['Ts', 'read'], ['Film', 'read'], ['Ten', 'write']],
   src: `
 fn sigmaAt(T: f32) -> f32 { return params.sigma * max(1.0 - params.wax3.x * (T - params.wax2.y), 0.1); }
 fn faceCurvature(ka: vec4f, kb: vec4f) -> f32 { let w = ka.y + kb.y; return select(0.0, (ka.x * ka.y + kb.x * kb.y) / w, w > 0.0); }
 fn term(a: i32, b: i32) -> f32 {
+  let open = min(Film[2 * a], Film[2 * b]) <= params.wax3.w;
+  if (open != (variant.color == 1)) { return 0.0; }
   return sigmaAt(0.5 * (Ts[a] + Ts[b])) * faceCurvature(Ks[a], Ks[b]) * (Cs[b] - Cs[a]) / grid.h;
 }
 ` + onGrid(`
@@ -731,6 +754,30 @@ fn term(a: i32, b: i32) -> f32 {
   if (c.x > 0 && c.x < nx && c.y < ny) { s.x += term(q - 1, q); }
   if (c.y > 0 && c.y < ny && c.x < nx) { s.y += term(q - nx, q); }
   Ten[2 * o] = s.x; Ten[2 * o + 1] = s.y;`),
+};
+
+// the stress of the films between blobs, added to Ten (see the WebGL kernel)
+KERNELS.filmStress = {
+  bindings: [['grid', 'grid'], ['params', 'params'], ['U', 'read'], ['V', 'read'], ['Fs', 'read'], ['Ts', 'read'], ['Film', 'read'], ['Ten', 'write']],
+  src: WAX + `
+const STIFF = 0.3;
+fn extra(c: vec2i) -> f32 {
+  if (c.x < 0 || c.y < 0 || c.x >= grid.nx || c.y >= grid.ny) { return 0.0; }
+  let o = c.x + c.y * grid.nx; let drained = Film[2 * o + 1];
+  if (drained <= 0.0 || Film[2 * o] <= params.wax3.w) { return 0.0; }
+  return min(params.dev.z * drained / STIFF, 1.0) * max(viscosity(1.0, Ts[o]) - viscosity(Fs[o], Ts[o]), 0.0);
+}
+fn Uf(c0: vec2i) -> f32 { let c = clamp(c0, vec2i(0), vec2i(grid.nx, grid.ny - 1)); return U[c.x + c.y * (grid.nx + 1)]; }
+fn Vf(c0: vec2i) -> f32 { let c = clamp(c0, vec2i(0), vec2i(grid.nx - 1, grid.ny)); return V[c.x + c.y * grid.nx]; }
+const X = vec2i(1, 0); const Y = vec2i(0, 1);
+fn normalX(c: vec2i) -> f32 { return 2.0 * extra(c) * (Uf(c + X) - Uf(c)) / grid.h; }
+fn normalY(c: vec2i) -> f32 { return 2.0 * extra(c) * (Vf(c + Y) - Vf(c)) / grid.h; }
+fn shear(c: vec2i) -> f32 { return 0.25 * (extra(c) + extra(c - X) + extra(c - Y) + extra(c - X - Y)) * ((Uf(c) - Uf(c - Y)) + (Vf(c) - Vf(c - X))) / grid.h; }
+` + onGrid(`
+  if (c.x > nx || c.y > ny) { return; }
+  let o = c.x + c.y * (nx + 1);
+  if (c.x > 0 && c.x < nx && c.y < ny) { Ten[2 * o] += (normalX(c) - normalX(c - X) + shear(c + Y) - shear(c)) / h; }
+  if (c.y > 0 && c.y < ny && c.x < nx) { Ten[2 * o + 1] += (normalY(c) - normalY(c - Y) + shear(c + X) - shear(c)) / h; }`),
 };
 
 // ---------- pressure projection and multigrid ----------
@@ -914,6 +961,7 @@ struct View {
   L: f32, Hs: f32, pivot: vec2f,
   nx: i32, ny: i32, mode: i32, blobs: i32,   // blobs: draw where blobs of different colours meet
   tRange: vec2f, zones: vec2f,        // ends of the heat colour scale (°C); tops of the heated zone and bottom of the cooled one (m)
+  now: vec4f,                         // x: the time since the films were set
 };
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> Fb: array<f32>;
@@ -924,6 +972,7 @@ struct View {
 @group(0) @binding(6) var<storage, read> C1b: array<f32>;
 @group(0) @binding(7) var<storage, read> C2b: array<f32>;
 @group(0) @binding(8) var<storage, read> C3b: array<f32>;
+@group(0) @binding(9) var filmTex: texture_2d<f32>;   // BlobTracker.film (a texture: the storage buffers are used up)
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return vec4f(p * 2.0 - 1.0, 0.0, 1.0); }
 fn Fat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny - 1)); return Fb[q.x + q.y * view.nx]; }
@@ -932,6 +981,19 @@ fn Vat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny)
 fn Tat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny - 1)); return Tb[q.x + q.y * view.nx]; }
 fn Cat(c: vec2i) -> vec4f { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny - 1)); let o = q.x + q.y * view.nx;
   return vec4f(C0b[o], C1b[o], C2b[o], C3b[o]); }
+// the blob view (see the WebGL shader)
+fn groupColour(k: i32) -> vec3f {
+  return select(select(select(vec3f(0.74, 0.76, 0.78), vec3f(0.90, 0.50, 0.74), k == 2), vec3f(0.60, 0.46, 0.90), k == 1), vec3f(0.78, 0.54, 0.34), k == 0); }
+const FILL = 0.32; const OPEN = vec3f(1.0, 0.12, 0.1);
+fn filmColour(d: f32) -> vec3f {
+  return select(mix(vec3f(0.1, 0.85, 0.55), vec3f(1.0, 0.9, 0.15), 2.0 * d - 1.0), mix(vec3f(0.2, 0.45, 1.0), vec3f(0.1, 0.85, 0.55), 2.0 * d), d < 0.5); }
+fn largestTwo(v0: vec4f) -> vec2i {
+  var v = v0; var k1 = 0;
+  for (var k = 1; k < 4; k++) { if (v[k] > v[k1]) { k1 = k; } }
+  var k2 = select(0, 1, k1 == 0);
+  for (var k = 0; k < 4; k++) { if (k != k1 && v[k] > v[k2]) { k2 = k; } }
+  return vec2i(k1, k2);
+}
 fn heatColour(t0: f32) -> vec3f {
   let t = clamp(t0, 0.0, 1.0);
   let c0 = vec3f(0.000218, 0.001651, -0.019480); let c1 = vec3f(0.106513, 0.563956, 3.932712);
@@ -957,7 +1019,34 @@ fn heatColour(t0: f32) -> vec3f {
   let m1 = max(max(cc.x, cc.y), max(cc.z, cc.w));
   let m2 = select(select(select(max(max(cc.x, cc.y), cc.z), max(max(cc.x, cc.y), cc.w), cc.z == m1), max(max(cc.x, cc.z), cc.w), cc.y == m1), max(max(cc.y, cc.z), cc.w), cc.x == m1);
   let dd = m1 - m2; let ddw = max(fwidth(dd), 1e-4);
-  let split = select(0.0, 1.0 - smoothstep(0.5, 1.6, dd / ddw), view.blobs == 1 && m2 > 0.1);
+  let joined = textureLoad(filmTex, clamp(vec2i(floor(b / h)), vec2i(0), vec2i(view.nx - 1, view.ny - 1)), 0).r <= view.now.x;   // the film has opened here
+  let split = select(0.0, 1.0 - smoothstep(0.5, 1.6, dd / ddw), view.blobs == 1 && m2 > 0.1 && !joined);
+  // the blob view: the colours within R cells, by distance (see the WebGL shader); here because
+  // fwidth must come before the first return
+  var two = vec2i(0); var film = 0.0; var drained = -1.0; var opened = false; var waxNear = 0.0; var total = 0.0; var mid = 0.0; var line = 0.0; var both = false;
+  if (view.mode == 4 && view.blobs == 1) {
+    let R = clamp(3.0 * f32(view.nx) / 128.0, 1.5, 3.0);
+    var s = vec4f(0.0);
+    for (var dy = -2; dy <= 3; dy++) { for (var dx = -2; dx <= 3; dx++) {
+      let k = i + vec2i(dx, dy); let r = q - vec2f(k);
+      if (all(k >= vec2i(0)) && k.x < view.nx && k.y < view.ny) {
+        let near = max(1.0 - dot(r, r) / (R * R), 0.0); let m = textureLoad(filmTex, k, 0).rg;
+        total += near; s += near * Cat(k);
+        if (m.g >= 0.0) { film += near; }
+      }
+    } }
+    two = largestTwo(s); both = s[two.y] > 0.2 * s[two.x]; waxNear = s[two.x] + s[two.y];
+    mid = (s[min(two.x, two.y)] - s[max(two.x, two.y)]) / max(s[two.x] + s[two.y], 1e-6);
+    line = 1.0 - smoothstep(0.5, 1.6, abs(mid) / max(fwidth(mid), 1e-4));
+    // the film here: of its cells straight across it, the most drained (that is where it breaks), and whether it has opened
+    var across = vec2f(dpdx(mid), -dpdy(mid)); across /= max(length(across), 1e-12);
+    for (var dy = -2; dy <= 3; dy++) { for (var dx = -2; dx <= 3; dx++) {
+      let k = i + vec2i(dx, dy); let r = q - vec2f(k);
+      if (any(k < vec2i(0)) || k.x >= view.nx || k.y >= view.ny || abs(r.x * across.y - r.y * across.x) > 0.6 || abs(dot(r, across)) > 2.0) { continue; }
+      let m = textureLoad(filmTex, k, 0).rg;
+      if (m.g >= 0.0) { drained = max(drained, m.g); opened = opened || m.r <= view.now.x; }
+    } }
+  }
   let L = view.L; let Hs = view.Hs;
   let outside = max(max(-b.x, b.x - L), max(-b.y, b.y - Hs));
   let bg = mix(vec3f(0.04, 0.025, 0.03), vec3f(0.07, 0.045, 0.05), fc.y / view.res.y);
@@ -987,6 +1076,17 @@ fn heatColour(t0: f32) -> vec3f {
     let iso = abs(fract((T - tr.x) / every + 0.5) - 0.5) * every / Tw;
     col = mix(col, vec3f(1.0), 0.25 * (1.0 - smoothstep(0.5, 1.5, iso)));
     col = mix(col, vec3f(0.75, 0.95, 1.0), 0.8 * max(edge, split));
+  } else if (view.mode == 4) {
+    // each blob in the colour of its group, muted, and the film between two touching ones by how far it has drained
+    let group = groupColour(largestTwo(select(vec4f(f, 0.0, 0.0, 0.0), cc, view.blobs == 1)).x);
+    col = mix(mix(vec3f(0.05, 0.05, 0.07), liquid, 0.18), FILL * group, a);
+    col = mix(col, group, edge);
+    if (view.blobs == 1) {
+      if (film > 0.3 * total && f > 0.4 && both) {
+        col = mix(col, FILL * groupColour(two.x), smoothstep(0.3, 0.45, film / total) * (1.0 - smoothstep(0.3, 0.6, abs(mid))));   // the blobs up to the line: the film's own width is the grid's, not real
+      }
+      if (drained >= 0.0 && both && waxNear > 0.3 * total) { col = mix(col, select(filmColour(min(drained, 1.0)), OPEN, opened), line); }
+    }
   } else if (view.mode > 0) {
     let k = vec2i(floor(b / h + 0.5));
     let vort = ((Vat(k) - Vat(k - vec2i(1, 0))) - (Uat(k) - Uat(k - vec2i(0, 1)))) / h;

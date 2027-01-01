@@ -21,6 +21,8 @@ export async function captureState(sim: Solver): Promise<SimState> {
     const C = await sim.readColours(), n = sim.nx * sim.ny, all = new Float32Array(C.length * n);
     C.forEach((c, k) => all.set(c.subarray(0, n), k * n));
     fields.C = all;
+    const W = sim.blobs.savedFilm();
+    if (W) fields.W = W;
   }
   return { params: { ...sim.p }, time: sim.time, steps: sim.steps, fields };
 }
@@ -42,6 +44,7 @@ export function serializeState(s: SimState): string {
   for (const name of FIELDS) fields[name] = toBase64(s.fields[name]);
   if (s.fields.C) fields.C = toBase64(s.fields.C);
   if (s.fields.D) fields.D = toBase64(s.fields.D);
+  if (s.fields.W) fields.W = toBase64(s.fields.W);
   return JSON.stringify({ format: 'lava-lamp-state', version: 1, params: s.params, time: s.time, steps: s.steps, fields });
 }
 
@@ -63,6 +66,10 @@ export function parseState(text: string): SimState {
   if (o.fields.D) {   // the wax's temperature minus the water's, where they differ
     fields.D = fromBase64(o.fields.D);
     if (fields.D.length !== nx * ny) throw new Error('snapshot field D has the wrong size');
+  }
+  if (o.fields.W) {   // how far the films between blobs have drained
+    fields.W = fromBase64(o.fields.W);
+    if (fields.W.length !== nx * ny) throw new Error('snapshot field W has the wrong size');
   }
   return { params, time: o.time, steps: o.steps, fields };
 }

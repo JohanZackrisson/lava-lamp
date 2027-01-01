@@ -315,10 +315,10 @@ describe('snapshots and a warm start', () => {
     const p = { ...DEFAULTS, nx: 16, H: 0.05, L: 0.02 }, g = gridLayout(p);
     const rnd = (n: number) => Float32Array.from({ length: n }, (_, i) => Math.sin(i * 1.3) * 1e-3 + i);
     const s = { params: p, time: 12.5, steps: 300, fields: {
-      F: rnd(g.nx * g.ny), T: rnd(g.nx * g.ny), U: rnd((g.nx + 1) * g.ny), V: rnd(g.nx * (g.ny + 1)), P: rnd(g.nx * g.ny) } };
+      F: rnd(g.nx * g.ny), T: rnd(g.nx * g.ny), U: rnd((g.nx + 1) * g.ny), V: rnd(g.nx * (g.ny + 1)), P: rnd(g.nx * g.ny), W: rnd(g.nx * g.ny) } };
     const back = parseState(serializeState(s));
     expect(back.time).toBe(12.5); expect(back.params.nx).toBe(16);
-    for (const k of ['F', 'T', 'U', 'V', 'P'] as const) expect(Array.from(back.fields[k])).toEqual(Array.from(s.fields[k]));
+    for (const k of ['F', 'T', 'U', 'V', 'P', 'W'] as const) expect(Array.from(back.fields[k]!)).toEqual(Array.from(s.fields[k]));
     expect(() => parseState('{"format":"other"}')).toThrow();
   });
 

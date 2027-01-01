@@ -62,6 +62,8 @@ export const settings = reactive({
   sigmaSlope: DEFAULTS.sigmaSlope,
   /** blobs: film drainage time (s; 0 = the wax is one field) and surfactant (0–1) */
   filmDrainage: DEFAULTS.filmDrainage, surfactant: DEFAULTS.surfactant,
+  /** a drained film breaks at its thinnest spot and opens from there (off: all of it at once) */
+  filmSpreads: true,
   /** the smallest pocket of liquid in the wax or speck of wax kept (cells; 0 = all kept) */
   minBubble: DEFAULTS.minBubble,
   /** buoyancy: expansion of the wax and of the liquid (1/K), and the temperature where their
@@ -109,6 +111,8 @@ export const hud = reactive({
   loadedSettings: '',
   /** blobs: their number, bounces, merges and forced merges so far, contacts now */
   blobs: 0, bounces: 0, merges: 0, forced: 0, contacts: 0,
+  /** whether blobs are in use */
+  blobsOn: true,
   /** pockets of liquid inside the wax filled, and specks of wax taken out, so far */
   bubbles: 0, specks: 0,
 });
@@ -123,7 +127,7 @@ let getCanvas: () => HTMLCanvasElement;
 function liveParams(): Partial<SimParams> {
   return {
     rho1: settings.rho1, mu1: settings.mu1, rho2: settings.rho2, mu2: settings.mu2, sigma: settings.sigma, sigmaSlope: settings.sigmaSlope,
-    filmDrainage: settings.filmDrainage, surfactant: settings.surfactant, minBubble: settings.minBubble,
+    filmDrainage: settings.filmDrainage, surfactant: settings.surfactant, filmOpening: settings.filmSpreads ? DEFAULTS.filmOpening : 0, minBubble: settings.minBubble,
     beta1: settings.beta1, beta2: settings.beta2,
     wetting: settings.wetting, wallFilm: settings.wallFilm, bottomWetting: settings.bottomWetting, cfl: settings.cfl, capf: settings.capf,
     lampPower: settings.lampPower, Troom: settings.Troom, hWall: settings.hWall, hCap: settings.hCap, hFan: settings.hFan,
@@ -200,7 +204,7 @@ export function applyPreset(name: PresetName): void {
 /** The controls' values for a set of parameters (the crossover from the densities). */
 function controlsFor(p: SimParams): Partial<typeof settings> {
   return {
-    rho2: p.rho2, mu1: p.mu1, mu2: p.mu2, sigma: p.sigma, sigmaSlope: p.sigmaSlope, filmDrainage: p.filmDrainage ?? DEFAULTS.filmDrainage, surfactant: p.surfactant ?? DEFAULTS.surfactant, minBubble: p.minBubble ?? DEFAULTS.minBubble, wetting: p.wetting, wallFilm: p.wallFilm ?? 0, bottomWetting: p.bottomWetting ?? 0,
+    rho2: p.rho2, mu1: p.mu1, mu2: p.mu2, sigma: p.sigma, sigmaSlope: p.sigmaSlope, filmDrainage: p.filmDrainage ?? DEFAULTS.filmDrainage, surfactant: p.surfactant ?? DEFAULTS.surfactant, filmSpreads: p.filmOpening !== 0, minBubble: p.minBubble ?? DEFAULTS.minBubble, wetting: p.wetting, wallFilm: p.wallFilm ?? 0, bottomWetting: p.bottomWetting ?? 0,
     beta1: p.beta1, beta2: p.beta2, crossover: crossoverTemperature(p),
     lampPower: p.lampPower, Troom: p.Troom, hWall: p.hWall, hCap: p.hCap, hFan: p.hFan, L: p.L, H: p.H, nx: p.nx, initLevel: p.initLevel,
     initWaveAmp: p.initWaveAmp ?? 0,
@@ -224,7 +228,7 @@ function useSettings(file: LampSettings, preset: PresetName): void {
 watch(() => [settings.crossover, settings.beta1, settings.beta2, settings.rho2], () => {
   settings.rho1 = waxDensityForCrossover({ ...DEFAULTS, ...settings }, settings.crossover);
 }, { flush: 'sync' });
-watch(() => [settings.beta1, settings.beta2, settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.sigmaSlope, settings.filmDrainage, settings.surfactant, settings.minBubble, settings.wetting, settings.wallFilm, settings.bottomWetting, settings.cfl, settings.capf,
+watch(() => [settings.beta1, settings.beta2, settings.rho1, settings.mu1, settings.rho2, settings.mu2, settings.sigma, settings.sigmaSlope, settings.filmDrainage, settings.surfactant, settings.filmSpreads, settings.minBubble, settings.wetting, settings.wallFilm, settings.bottomWetting, settings.cfl, settings.capf,
   settings.lampPower, settings.Troom, settings.hWall, settings.hCap, settings.hFan, settings.thermalSpeedup, settings.realConduction, settings.k1, settings.k2, settings.coolZone, settings.coolWhole, settings.heatZone], applyLive);
 // the heated and cooled zones may not overlap: the one moved last pushes the other back
 watch(() => settings.heatZone, v => { if (v + settings.coolZone > 0.95) settings.coolZone = Math.max(0.05, 0.95 - v); }, { flush: 'sync' });
@@ -381,11 +385,16 @@ function fitCanvas(): void {
 /** Temperatures at the ends of the heat view's colour scale (°C). */
 export const HEAT_SCALE: [number, number] = [40, 60];
 
+/** Metres per canvas pixel for the container to fit the canvas with a margin. */
+function canvasScale(s: Solver): number {
+  const margin = 0.04 * Math.max(s.p.L, s.Hs);
+  return Math.max((s.p.L + 2 * margin) / canvas.width, (s.Hs + 2 * margin) / canvas.height);
+}
+
 /** Scale so the container fits the canvas, centred. */
 function draw(s: Solver): void {
   fitCanvas();
-  const margin = 0.04 * Math.max(s.p.L, s.Hs);
-  const scale = Math.max((s.p.L + 2 * margin) / canvas.width, (s.Hs + 2 * margin) / canvas.height);   // metres per pixel
+  const scale = canvasScale(s);
   s.render({
     res: [canvas.width, canvas.height], view: [-canvas.width * scale / 2, -canvas.height * scale / 2, scale],
     mode: settings.view, wall: Math.max(3 * scale, 0.02 * s.p.L), tRange: HEAT_SCALE,
@@ -410,6 +419,7 @@ function publishStats(s: Solver, now: number): void {
   hud.dtLimit = m === l.advective ? 'flow speed (CFL)' : m === l.capillary ? 'capillary' : m === l.viscous ? 'viscous' : 'heat conduction';
   hud.heatIn = heatInput(s.p); hud.heatOut = st.heatLoss; hud.heatStored = st.heat / 1000;
   hud.Tmax = st.Tmax; hud.Tmin = st.Tmin;
+  hud.blobsOn = s.blobsOn;
   hud.stepsPerFrame = settings.running ? loop.stepsAvg : 0;
   hud.speedRatio = loop.speedAvg;
 }

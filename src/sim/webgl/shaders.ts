@@ -1,7 +1,7 @@
 // GLSL fragment shaders of the WebGL2 solver. Each one computes one output texture
 // (one value per pixel = per grid cell or face). See solver.ts for the order they run in.
 
-import { DIRECT_SOLVE_CELLS, SMALL_BODY, SMALL_FIT, SMALL_FIT_SIGMA } from '../physics';
+import { DIRECT_SOLVE_CELLS, FLOOR_REACH, SMALL_BODY, SMALL_FIT, SMALL_FIT_SIGMA } from '../physics';
 
 type Axis = 'x' | 'y';
 
@@ -348,17 +348,18 @@ void main(){
   // the 3×3 neighbours in SMALL rounds (bodiesStep), which covers every body up to SMALL cells
   // across, so all cells of such a body end with the same ranges: the ranges name the body, and
   // every cell of it decides the same way whether it is small. A range wider than SMALL becomes
-  // (0, 4095), "large", and so does every body that touches wax of another colour (bodiesInit).
+  // (0, 4095), "large", and so does every body on the floor, or on glass that the liquid hardly wets
+  // (bodiesInit): the fit knows nothing of the angle at which the surface meets a wall. With it, a
+  // blob alone in a corner flickered at 30–60 mm/s for ever. Touching another blob changes nothing:
+  // the fit sees only the body's own surface. (It used to make a body large, and height functions
+  // then shook every small blob that leaned on another one, at 10–20 mm/s.)
   bodiesInit: HEADER + BODIES + `
-uniform sampler2D tF, tFt;
+uniform sampler2D tF; uniform float wetting;
 void main(){
   ivec2 c = ivec2(gl_FragCoord.xy);
-  float f = texelFetch(tF,c,0).r, other = 0.0;
-  for (int dy=-1; dy<=1; dy++) for (int dx=-1; dx<=1; dx++){
-    ivec2 q = c+ivec2(dx,dy);
-    if (all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, N))) other = max(other, texelFetch(tFt,q,0).r - texelFetch(tF,q,0).r);
-  }
-  vec2 r = other > 0.02 ? vec2(LARGE) : vec2(pack(vec2(c.x,c.x)), pack(vec2(c.y,c.y)));
+  float f = texelFetch(tF,c,0).r;
+  bool wall = c.y == 0 || (wetting < 0.5 && (c.x == 0 || c.x == N.x-1 || c.y == N.y-1));
+  vec2 r = wall ? vec2(LARGE) : vec2(pack(vec2(c.x,c.x)), pack(vec2(c.y,c.y)));
   o = vec4(f > 0.01 ? r : vec2(-1.0), f < 0.99 ? r : vec2(-1.0));
 }`,
   bodiesStep: HEADER + BODIES + `
@@ -383,14 +384,27 @@ void main(){
 
   curvature: HEADER + PLIC + BODIES + `
 #define FIT ${SMALL_FIT}
+#define FLOOR_REACH ${FLOOR_REACH}
 uniform sampler2D tF;
+uniform sampler2D tFt;   // all wax (tF: this colour's)
 uniform sampler2D tR;    // the bodies (bodiesInit)
 uniform float wetting, bottomWet;
 // Cells beyond the walls hold liquid in proportion to the wetting (0: a copy of the cell inside,
 // so the surface meets the wall at 90°; 1: all liquid, so it meets the wall at 180° and wax is
 // pulled off the glass). Below the bottom the wax wets instead, as far as bottomWet (1: all wax,
 // so the wax meets the bottom at a small angle and spreads on it). Only curvature sees these values.
-float ghost(ivec2 c, float f){ return c.y < 0 ? f + (1.0-f)*bottomWet : f*(1.0-wetting); }
+// Where wax of another colour stands on the floor within FLOOR_REACH cells, this colour doesn't spread
+// there (90° instead). Otherwise both blobs were pulled over the same floor cells, which no state
+// satisfies: they threw each other off them again and again, and kept a small blob in a corner jumping.
+float floorWet = 0.0;   // bottomWet as it holds near this cell (set first in main)
+float floorWetting(ivec2 c){
+  if (c.y > 3) return bottomWet;                                // no column or normal reaches the floor
+  float other = 0.0;
+  for (int j=0; j<=2; j++) for (int i=max(c.x-FLOOR_REACH,0); i<=min(c.x+FLOOR_REACH,N.x-1); i++)
+    other = max(other, texelFetch(tFt,ivec2(i,j),0).r - texelFetch(tF,ivec2(i,j),0).r);
+  return bottomWet*(1.0 - clamp(other, 0.0, 1.0));
+}
+float ghost(ivec2 c, float f){ return c.y < 0 ? f + (1.0-f)*floorWet : f*(1.0-wetting); }
 float Fc(ivec2 c){
   float f = clamp(cellAt(tF,c),0.0,1.0);
   bool inside = all(greaterThanEqual(c, ivec2(0))) && all(lessThan(c, N));
@@ -399,7 +413,7 @@ float Fc(ivec2 c){
 // The middle of cell q's PLIC segment (cell units, relative to the centre of cell c) and its length.
 // Cells outside the grid have none, and the normals read the field clamped at the walls (not the
 // wetting ghosts): far simpler code, which the WebGPU engine needs (with Fc there, SwiftShader took
-// minutes to compile the kernel), and the fit is for bodies away from the walls anyway.
+// minutes to compile the kernel); glassSegment stands for the surface a body has against wetted glass.
 bool segment(ivec2 q, ivec2 c, out vec2 p, out float len){
   float f = cellAt(tF,q);
   if (f <= 1e-3 || f >= 1.0-1e-3 || any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, N))) return false;
@@ -419,6 +433,18 @@ bool segment(ivec2 q, ivec2 c, out vec2 p, out float len){
   p = vec2(m.x < 0.0 ? 1.0-r.x : r.x, m.y < 0.0 ? 1.0-r.y : r.y) + vec2(q-c) - 0.5;
   return true;
 }
+// The same for the surface between the wax filling cell q and the film of liquid on the side glass or
+// the cap beside it, which the grid doesn't hold: the cell's face on the wall, by how far the liquid
+// wets it. It closes the outline of a body pressed against the glass, so the body is pulled back to round.
+bool glassSegment(ivec2 q, ivec2 c, out vec2 p, out float len){
+  if (wetting <= 0.0 || cellAt(tF,q) < 0.5 || any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, N))) return false;
+  if (q.x == 0) p = vec2(-0.5, 0.0);
+  else if (q.x == N.x-1) p = vec2(0.5, 0.0);
+  else if (q.y == N.y-1) p = vec2(0.0, 0.5);
+  else return false;
+  p += vec2(q-c); len = wetting;
+  return true;
+}
 // Curvature at cell c of a small body: a circle fitted (least squares, Kasa) to the middles of the
 // PLIC segments within FIT cells, weighted by their length and a Gaussian of their distance, so it
 // follows the body's own shape (a flattened drop gets more curvature at its ends and is pulled
@@ -430,7 +456,7 @@ float fittedCurvature(ivec2 c, vec2 m, vec4 body, bool wax){
     vec2 p; float len; ivec2 q = c+ivec2(dx,dy);
     vec4 bq = texelFetch(tR, clamp(q, ivec2(0), N-1), 0);
     if ((wax ? bq.xy : bq.zw) != (wax ? body.xy : body.zw)) continue;   // only this body's own interface
-    if (!segment(q, c, p, len)) continue;
+    if (!segment(q, c, p, len) && !(wax && glassSegment(q, c, p, len))) continue;
     float z = dot(p,p), t = max(0.0, 1.0 - z/float(FIT*FIT));     // t: tapers the weight to 0 at FIT cells
     float w = len*exp(-z/(2.0*${SMALL_FIT_SIGMA}*${SMALL_FIT_SIGMA}))*t*t;
     if (w <= 0.0) continue;
@@ -451,11 +477,12 @@ float fittedCurvature(ivec2 c, vec2 m, vec4 body, bool wax){
 }
 void main(){
   ivec2 c = ivec2(gl_FragCoord.xy);
+  floorWet = floorWetting(c);
   float fmin = 1.0, fmax = 0.0;
   for (int dy=-1; dy<=1; dy++) for (int dx=-1; dx<=1; dx++){ float f = Fc(c+ivec2(dx,dy)); fmin=min(fmin,f); fmax=max(fmax,f); }
   if (fmax - fmin < 1e-4) { o = vec4(0); return; }            // no interface nearby
   // A body too small for height functions: a drop of wax, or a pocket of liquid inside wax of this
-  // field, at most SMALL cells across and not touching wax of another colour (bodiesInit). Every
+  // field, at most SMALL cells across and not standing on the floor (bodiesInit). Every
   // cell of it gets the curvature of a circle fitted to its own interface near the cell
   // (fittedCurvature), or if none fits, of the circle of the same area, 1/R with R = sqrt(A/π).
   // The test is the body's, not the cell's: with it made per cell (is the body inside a window
@@ -537,9 +564,8 @@ void main(){
   // of κ·∇F over the body, which is exactly zero for a constant κ) drove a pocket 2 cells across
   // off at a growing speed. κ − b·n, with b chosen so the sum is zero over the body (its own cells
   // only, by its ranges in K.yz; all of them lie within SMALL cells), keeps the pull that rounds it
-  // and no push.
-  curvatureFill: HEADER + `
-#define SMALL ${SMALL_BODY}
+  // and no push. Against a wall only the push along it is taken out: across it the wall pushes back.
+  curvatureFill: HEADER + BODIES + `
 uniform sampler2D tK, tF;
 vec2 gradF(ivec2 q){ return 0.5*vec2(cellAt(tF,q+ivec2(1,0)) - cellAt(tF,q-ivec2(1,0)), cellAt(tF,q+ivec2(0,1)) - cellAt(tF,q-ivec2(0,1))); }
 void main(){
@@ -560,6 +586,9 @@ void main(){
     vec2 g = gradF(c); float gl = length(g);
     if (det > 1e-12 && gl > 1e-6) {
       vec2 b = vec2(myy*r.x - mxy*r.y, mxx*r.y - mxy*r.x)/det;
+      vec2 x = unpack(k.y-1.0), y = unpack(k.z-1.0);            // the body's ranges
+      bool side = x.x == 0.0 || x.y == float(N.x-1), lid = y.x == 0.0 || y.y == float(N.y-1);
+      if (side || lid) b = vec2(side ? 0.0 : r.x/mxx, lid ? 0.0 : r.y/myy);
       k.x -= dot(b, g/gl);
     }
     o = vec4(k.x, 1.0, 1.0, k.w); return;
@@ -693,13 +722,17 @@ void main(){
 
 // Surface tension of one colour on every face, σ(T)·κ_face·(C_b - C_a)/h (N/m³), added to the sum
 // over the colours so far. Output over (nx + 1) × (ny + 1): r = the x face left of node (i, j),
-// g = the y face below it. N is the cell grid.
+// g = the y face below it. N is the cell grid. Where the film between two blobs has opened the
+// colours count for nothing, and one more pass (whole = 1) adds the tension of the wax as a whole.
 SHADERS.tension = HEADER + `
 uniform sampler2D tC, tK, tT, tTen; uniform int accumulate;
+uniform sampler2D tFilm; uniform float now; uniform int whole;   // BlobTracker.film, the time since it was set
 uniform float sigma, sigSlope, Tmu;
 float sigmaAt(float T){ return sigma*max(1.0 - sigSlope*(T - Tmu), 0.1); }
 float faceCurvature(vec4 ka, vec4 kb){ float w = ka.y + kb.y; return w > 0.0 ? (ka.x*ka.y + kb.x*kb.y)/w : 0.0; }
 float term(ivec2 a, ivec2 b){
+  bool open = min(texelFetch(tFilm,a,0).r, texelFetch(tFilm,b,0).r) <= now;
+  if (open != (whole == 1)) return 0.0;
   float kf = faceCurvature(texelFetch(tK,a,0), texelFetch(tK,b,0));
   return sigmaAt(0.5*(texelFetch(tT,a,0).r + texelFetch(tT,b,0).r))*kf*(texelFetch(tC,b,0).r - texelFetch(tC,a,0).r)/h;
 }
@@ -708,6 +741,37 @@ void main(){
   vec4 s = accumulate == 1 ? texelFetch(tTen,c,0) : vec4(0);
   if (i > 0 && i < N.x && j < N.y) s.r += term(ivec2(i-1,j), c);
   if (j > 0 && j < N.y && i < N.x) s.g += term(ivec2(i,j-1), c);
+  o = s;
+}`;
+
+// The film between two touching blobs, added to the tension on the faces. A real film is micrometres
+// thick, and liquid can hardly get into it: pulling the blobs apart sucks them together, and
+// sliding them drags one along with the other. The grid's film, a cell thick, lets go at once. So a
+// film cell is made as stiff as molten wax (the stiffest the time step allows anyway), in
+// proportion to how far it has drained, up to STIFF; this is the stress that adds.
+SHADERS.filmStress = HEADER + `
+uniform sampler2D tU, tV, tF, tT, tTen, tFilm; uniform float now, suction, rho1, rho2, mu1, mu2, sigma;
+` + WAX + `
+const float STIFF = 0.3;
+float extra(ivec2 c){
+  if (c.x < 0 || c.y < 0 || c.x >= N.x || c.y >= N.y) return 0.0;
+  vec2 m = texelFetch(tFilm,c,0).rg;
+  if (m.g <= 0.0 || m.r <= now) return 0.0;
+  float T = texelFetch(tT,c,0).r;
+  return min(suction*m.g/STIFF, 1.0)*max(viscosity(1.0, T) - viscosity(texelFetch(tF,c,0).r, T), 0.0);
+}
+float Uf(ivec2 c){ return texelFetch(tU, clamp(c, ivec2(0), ivec2(N.x, N.y-1)), 0).r; }
+float Vf(ivec2 c){ return texelFetch(tV, clamp(c, ivec2(0), ivec2(N.x-1, N.y)), 0).r; }
+const ivec2 X = ivec2(1,0), Y = ivec2(0,1);
+float normalX(ivec2 c){ return 2.0*extra(c)*(Uf(c+X) - Uf(c))/h; }
+float normalY(ivec2 c){ return 2.0*extra(c)*(Vf(c+Y) - Vf(c))/h; }
+// at the lower left corner of cell c
+float shear(ivec2 c){ return 0.25*(extra(c)+extra(c-X)+extra(c-Y)+extra(c-X-Y))*((Uf(c)-Uf(c-Y)) + (Vf(c)-Vf(c-X)))/h; }
+void main(){
+  ivec2 c = ivec2(gl_FragCoord.xy);
+  vec4 s = texelFetch(tTen,c,0);
+  if (c.x > 0 && c.x < N.x && c.y < N.y) s.r += (normalX(c) - normalX(c-X) + shear(c+Y) - shear(c))/h;
+  if (c.y > 0 && c.y < N.y && c.x < N.x) s.g += (normalY(c) - normalY(c-Y) + shear(c+X) - shear(c))/h;
   o = s;
 }`;
 
@@ -847,10 +911,11 @@ uniform sampler2D tIn; void main(){ o = texelFetch(tIn, ivec2(gl_FragCoord.xy), 
 // ---------- drawing ----------
 // Draws the container: each pixel is mapped into container coordinates, F is sampled
 // bilinearly and the interface is anti-aliased over about one pixel.
-// mode 0: liquids; 1: vorticity overlay; 2: speed overlay.
+// mode 0: liquids; 1: vorticity overlay; 2: speed overlay; 3: temperature; 4: blob colours and film drainage.
 SHADERS.render = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D;
 uniform sampler2D tF, tU, tV, tT; uniform ivec2 N; uniform float h, L, Hs;
+uniform sampler2D tFilm; uniform float now;   // the films between blobs (BlobTracker.film) and the time since it was set
 uniform sampler2D tC0, tC1, tC2, tC3; uniform int blobs;   // the wax's colours (blobs.ts), when in use
 uniform vec2 tRange;                    // temperatures at the two ends of the heat colour scale (°C)
 uniform vec2 res; uniform vec4 view;    // view = (x0, y0, metres per pixel, -)
@@ -872,6 +937,18 @@ vec3 heatColour(float t){
   const vec3 c3 = vec3(-41.703996,17.436398,44.354145), c4 = vec3(77.162935,-33.402359,-81.807311), c5 = vec3(-71.319428,32.626064,73.209519);
   const vec3 c6 = vec3(25.131126,-12.242669,-23.070325);
   return clamp(c0+t*(c1+t*(c2+t*(c3+t*(c4+t*(c5+t*c6))))), 0.0, 1.0);
+}
+// the blob view: the wax and its outline, and the film's colours from fresh to about to break (the
+// same as .legend i.film in style.css)
+// The simulation's colour groups, in hues the film's scale does not use (the same as .legend .group
+// in style.css): the outline, and FILL of it inside.
+vec3 groupColour(int k){ return k == 0 ? vec3(0.78,0.54,0.34) : k == 1 ? vec3(0.60,0.46,0.90) : k == 2 ? vec3(0.90,0.50,0.74) : vec3(0.74,0.76,0.78); }
+const float FILL = 0.32;
+const vec3 OPEN = vec3(1.0,0.12,0.1);
+vec3 filmColour(float d){ return d < 0.5 ? mix(vec3(0.2,0.45,1.0), vec3(0.1,0.85,0.55), 2.0*d) : mix(vec3(0.1,0.85,0.55), vec3(1.0,0.9,0.15), 2.0*d-1.0); }
+void largestTwo(vec4 v, out int k1, out int k2){
+  k1 = 0; for (int k=1; k<4; k++) if (v[k] > v[k1]) k1 = k;
+  k2 = k1 == 0 ? 1 : 0; for (int k=0; k<4; k++) if (k != k1 && v[k] > v[k2]) k2 = k;
 }
 void main(){
   vec2 w = view.xy + gl_FragCoord.xy*view.z;            // lab coordinates (m), origin = container centre
@@ -902,16 +979,18 @@ void main(){
   float rim = 1.0 - smoothstep(0.5, 3.5, abs(f-0.5)/fw);
   col = mix(col, vec3(1.0,0.72,0.38), 0.45*rim*a);       // lighter rim where the wax is thin
   col = mix(col, vec3(0.16,0.05,0.08), 0.6*edge);        // thin dark boundary
+  vec4 cs = vec4(f,0,0,0);                               // the colours here
   float split = 0.0;                                     // where two blobs of different colours meet
   if (blobs == 1) {
     vec2 q = b/h - 0.5; ivec2 i0 = clamp(ivec2(floor(q)), ivec2(0), N-2); vec2 fq = clamp(q - vec2(i0), 0.0, 1.0);
     #define BIL(t) mix(mix(texelFetch(t,i0,0).r,texelFetch(t,i0+ivec2(1,0),0).r,fq.x), mix(texelFetch(t,i0+ivec2(0,1),0).r,texelFetch(t,i0+ivec2(1,1),0).r,fq.x), fq.y)
-    vec4 cs = vec4(BIL(tC0), BIL(tC1), BIL(tC2), BIL(tC3));
+    cs = vec4(BIL(tC0), BIL(tC1), BIL(tC2), BIL(tC3));
     #undef BIL
     float m1 = max(max(cs.x,cs.y),max(cs.z,cs.w));
     float m2 = cs.x == m1 ? max(max(cs.y,cs.z),cs.w) : cs.y == m1 ? max(max(cs.x,cs.z),cs.w) : cs.z == m1 ? max(max(cs.x,cs.y),cs.w) : max(max(cs.x,cs.y),cs.z);
     float dd = m1 - m2;
-    if (m2 > 0.1) split = 1.0 - smoothstep(0.5, 1.6, dd/max(fwidth(dd), 1e-4));
+    bool joined = texelFetch(tFilm, clamp(ivec2(floor(b/h)), ivec2(0), N-1), 0).r <= now;   // the film has opened here
+    if (m2 > 0.1 && !joined) split = 1.0 - smoothstep(0.5, 1.6, dd/max(fwidth(dd), 1e-4));
     col = mix(col, vec3(0.16,0.05,0.08), 0.75*split);
   }
   if (mode == 3) {
@@ -922,6 +1001,39 @@ void main(){
     float iso = abs(fract((T - tRange.x)/every + 0.5) - 0.5)*every/max(fwidth(T), 1e-6);
     col = mix(col, vec3(1.0), 0.25*(1.0 - smoothstep(0.5, 1.5, iso)));
     col = mix(col, vec3(0.75,0.95,1.0), 0.8*max(edge, split));
+  } else if (mode == 4) {
+    // each blob in the colour of its group, muted, and the film between two touching ones by how far it has drained
+    int k1, k2; largestTwo(cs, k1, k2);
+    col = mix(mix(vec3(0.05,0.05,0.07), liquid, 0.18), FILL*groupColour(k1), a);
+    col = mix(col, groupColour(k1), edge);
+    if (blobs == 1) {
+      // the colours within R cells, by distance: where the largest two are equal is the middle of the
+      // film, drawn as a line as wide as the outline in the heat view
+      float R = clamp(3.0*float(N.x)/128.0, 1.5, 3.0);
+      vec2 q = b/h - 0.5; ivec2 i0 = ivec2(floor(q)); vec4 s = vec4(0); float film = 0.0, total = 0.0;
+      for (int dy=-2; dy<=3; dy++) for (int dx=-2; dx<=3; dx++) {
+        ivec2 k = i0 + ivec2(dx,dy); vec2 r = q - vec2(k);
+        if (all(greaterThanEqual(k, ivec2(0))) && all(lessThan(k, N))) {
+          float near = max(1.0 - dot(r,r)/(R*R), 0.0); vec2 m = texelFetch(tFilm,k,0).rg;
+          total += near; s += near*vec4(texelFetch(tC0,k,0).r, texelFetch(tC1,k,0).r, texelFetch(tC2,k,0).r, texelFetch(tC3,k,0).r);
+          if (m.g >= 0.0) film += near;
+        }
+      }
+      largestTwo(s, k1, k2);
+      float mid = (s[min(k1,k2)] - s[max(k1,k2)])/max(s[k1]+s[k2], 1e-6), line = 1.0 - smoothstep(0.5, 1.6, abs(mid)/max(fwidth(mid), 1e-4));
+      // the film here: of its cells straight across it, the most drained (that is where it breaks), and whether it has opened
+      vec2 across = vec2(dFdx(mid), dFdy(mid)); across /= max(length(across), 1e-12);
+      float drained = -1.0; bool opened = false;
+      for (int dy=-2; dy<=3; dy++) for (int dx=-2; dx<=3; dx++) {
+        ivec2 k = i0 + ivec2(dx,dy); vec2 r = q - vec2(k);
+        if (any(lessThan(k, ivec2(0))) || any(greaterThanEqual(k, N)) || abs(r.x*across.y - r.y*across.x) > 0.6 || abs(dot(r,across)) > 2.0) continue;
+        vec2 m = texelFetch(tFilm,k,0).rg;
+        if (m.g >= 0.0) { drained = max(drained, m.g); opened = opened || m.r <= now; }
+      }
+      if (film > 0.3*total && f > 0.4 && s[k2] > 0.2*s[k1])
+        col = mix(col, FILL*groupColour(k1), smoothstep(0.3, 0.45, film/total)*(1.0 - smoothstep(0.3, 0.6, abs(mid))));   // the blobs up to the line: the film's own width is the grid's, not real
+      if (drained >= 0.0 && s[k2] > 0.2*s[k1] && s[k1]+s[k2] > 0.3*total) col = mix(col, opened ? OPEN : filmColour(min(drained, 1.0)), line);
+    }
   } else if (mode > 0) {
     ivec2 k = ivec2(floor(b/h + 0.5));
     float vort = ((V(k) - V(k-ivec2(1,0))) - (U(k) - U(k-ivec2(0,1))))/h;

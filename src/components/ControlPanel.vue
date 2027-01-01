@@ -13,6 +13,7 @@ import TensionNow from './TensionNow.vue';
 const presets = Object.entries(PRESETS) as [PresetName, (typeof PRESETS)[PresetName]][];
 const views: { value: ViewMode; label: string }[] = [
   { value: 0, label: 'Liquids' }, { value: 3, label: 'Heat' }, { value: 1, label: 'Vorticity' }, { value: 2, label: 'Speed' },
+  { value: 4, label: 'Blobs' },
 ];
 const resolutions = [
   { value: 64, label: 'Fast (64 cells across)' },
@@ -156,9 +157,16 @@ function copyProfile() {
         <RangeControl v-model="settings.surfactant" label="Surfactant" :min="0" :max="1" :step="0.01" :format="v => { const x = (1 + 9 * v) ** 2; return v.toFixed(2) + ` (×${x < 10 ? x.toFixed(1) : x.toFixed(0)} slower film drainage)`; }" />
         <p class="note">
           Blobs that touch join only once the liquid film between them has drained: about the
-          drainage time, longer when the film is cool and thick or the wax skin has set. Surfactant
+          drainage time for a 1 cm contact pressed gently, sooner for small blobs and hard bumps, at most
+          twice as long for blobs that only rest against each other, and longer
+          when the film is cool and thick or the wax skin has set. Surfactant
           stiffens the surfaces so the film drains slower: 0 = clean (blobs merge quickly), 1 =
           strongly stabilised (they mostly bounce). At 0 s the wax is one field and joins on contact.
+        </p>
+        <label class="check"><input v-model="settings.filmSpreads" type="checkbox"> Film opens from its thinnest spot</label>
+        <p class="note">
+          Each spot of the film drains by itself. Where it first drains through it breaks, and the
+          opening spreads along it from there. Off, the whole film opens at once. The Blobs view shows both.
         </p>
         <RangeControl v-model="settings.minBubble" label="Smallest bubble kept" :min="0" :max="36" :step="1" :format="v => v ? v + ' cells' : 'off (keep all)'" />
         <p class="note">
