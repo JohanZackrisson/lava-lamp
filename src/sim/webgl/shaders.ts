@@ -715,6 +715,37 @@ void main(){
   o = s;
 }`;
 
+// The film between two touching blobs, added to the tension on the faces. A real film is micrometres
+// thick, and liquid can hardly get into it: pulling the blobs apart sucks them together, and
+// sliding them drags one along with the other. The grid's film, a cell thick, lets go at once. So a
+// film cell is made as stiff as molten wax (the stiffest the time step allows anyway), in
+// proportion to how far it has drained, up to STIFF; this is the stress that adds.
+SHADERS.filmStress = HEADER + `
+uniform sampler2D tU, tV, tF, tT, tTen, tFilm; uniform float now, suction, rho1, rho2, mu1, mu2, sigma;
+` + WAX + `
+const float STIFF = 0.3;
+float extra(ivec2 c){
+  if (c.x < 0 || c.y < 0 || c.x >= N.x || c.y >= N.y) return 0.0;
+  vec2 m = texelFetch(tFilm,c,0).rg;
+  if (m.g <= 0.0 || m.r <= now) return 0.0;
+  float T = texelFetch(tT,c,0).r;
+  return min(suction*m.g/STIFF, 1.0)*max(viscosity(1.0, T) - viscosity(texelFetch(tF,c,0).r, T), 0.0);
+}
+float Uf(ivec2 c){ return texelFetch(tU, clamp(c, ivec2(0), ivec2(N.x, N.y-1)), 0).r; }
+float Vf(ivec2 c){ return texelFetch(tV, clamp(c, ivec2(0), ivec2(N.x-1, N.y)), 0).r; }
+const ivec2 X = ivec2(1,0), Y = ivec2(0,1);
+float normalX(ivec2 c){ return 2.0*extra(c)*(Uf(c+X) - Uf(c))/h; }
+float normalY(ivec2 c){ return 2.0*extra(c)*(Vf(c+Y) - Vf(c))/h; }
+// at the lower left corner of cell c
+float shear(ivec2 c){ return 0.25*(extra(c)+extra(c-X)+extra(c-Y)+extra(c-X-Y))*((Uf(c)-Uf(c-Y)) + (Vf(c)-Vf(c-X)))/h; }
+void main(){
+  ivec2 c = ivec2(gl_FragCoord.xy);
+  vec4 s = texelFetch(tTen,c,0);
+  if (c.x > 0 && c.x < N.x && c.y < N.y) s.r += (normalX(c) - normalX(c-X) + shear(c+Y) - shear(c))/h;
+  if (c.y > 0 && c.y < N.y && c.x < N.x) s.g += (normalY(c) - normalY(c-Y) + shear(c+X) - shear(c))/h;
+  o = s;
+}`;
+
 // ---------- pressure projection and multigrid ----------
 // Solve  div( (1/ρ) grad φ ) = div u*  with the face coefficients β = 1/ρ, then u = u* - β grad φ.
 

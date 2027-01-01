@@ -148,8 +148,18 @@ bookkeeping:
   its neighbours have.
 - **Films:** where pieces of different colours touch there is a film of liquid, and each cell of it
   keeps how far it has drained. The thinnest quarter of the film drains through in the film
-  drainage time, the rest slower by the square of its thickness. The film moves with the flow, and
-  where the blobs part it refills over about a second.
+  drainage time, the rest slower by the square of its thickness. The film moves with the flow.
+- **Pressing and pulling:** the drainage time is for a contact 1 cm wide pressed by 1 Pa. It goes
+  faster in proportion to the film's pressure over that of the liquid around it, taken from the
+  solver, and by 1/width² (Reynolds), up to 8 times faster (a contact wider than 1 cm traps a lens of liquid and breaks near its rim, so its width does not slow it). So a small blob's film drains
+  sooner than a large one's. When the blobs pull apart the pressure turns negative and the film
+  refills at the same rate, but one that is 80% drained or more breaks instead. Once they have
+  parted it is lost over about a second while the surfaces are within 2 cells, and over 0.2 s
+  further apart. A blob that comes back soon carries on from there.
+- **Suction:** liquid can hardly get into a real film, so the blobs are held together as they part.
+  The grid's film is a cell thick and would let go at once. Its cells are made as stiff as molten
+  wax, in proportion to how far they have drained (fully from 30%). That is as stiff as the time step
+  allows; a real film holds harder.
 - **Breaking:** the film breaks where it first drains through. The opening spreads along it from
   there at the Taylor–Culick speed, sqrt(2σ/(ρ·d)), for a film d = 1.5 cells thick. In the opened
   part the surface tension comes from the wax as a whole, so the seam between the two colours
@@ -159,7 +169,7 @@ bookkeeping:
   to nothing. The grid's is a good part of a cell thick, and would be left in the wax as a row
   of bubbles. So as the opening passes, its cells fill with wax taken evenly off the outside of
   the same blob: volumes are kept, and the liquid ends up outside.
-- **What sets the time:** the drainage time grows with the water's viscosity, with weaker tension,
+- **What sets the time:** the drainage time grows with the water's viscosity,
   with a colder, stiffer wax skin, and with the surfactant setting.
 - **Short contacts:** if the blobs part before the time is up, they have bounced.
 

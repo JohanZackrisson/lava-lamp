@@ -30,10 +30,10 @@ struct Params {               // rewritten before every step
   heatB: vec4f,               // hWall, hCap, hFan, -
   heatC: vec4f,               // k1, k2, rho1·cp1, rho2·cp2
   buoy: vec4f,                // beta1, beta2 (expansion, 1/K), Tref, meltShrink
-  dev: vec4f,                 // rho1 - rho0, rho2 - rho0 (densities at Tref minus the reference density), -, -
+  dev: vec4f,                 // rho1 - rho0, rho2 - rho0 (densities at Tref minus the reference density), filmSuction, -
   wax: vec4f,                 // Tsolid, Tliquid, rho1·latent (J/m³), mushC
   wax2: vec4f,                // mushEps, Tmu, muSlope1, muSlope2
-  wax3: vec4f,                // sigmaSlope, wallFilm, bottomWetting, -
+  wax3: vec4f,                // sigmaSlope, wallFilm, bottomWetting, time since the films were set
 };
 struct Level { nx: i32, ny: i32, coarseNx: i32, coarseNy: i32, h: f32, _pad: f32, sorOmega: f32, _pad2: f32 };
 struct Reduce { nx: i32, ny: i32, inNx: i32, inNy: i32 };
@@ -734,6 +734,30 @@ fn term(a: i32, b: i32) -> f32 {
   if (c.x > 0 && c.x < nx && c.y < ny) { s.x += term(q - 1, q); }
   if (c.y > 0 && c.y < ny && c.x < nx) { s.y += term(q - nx, q); }
   Ten[2 * o] = s.x; Ten[2 * o + 1] = s.y;`),
+};
+
+// the stress of the films between blobs, added to Ten (see the WebGL kernel)
+KERNELS.filmStress = {
+  bindings: [['grid', 'grid'], ['params', 'params'], ['U', 'read'], ['V', 'read'], ['Fs', 'read'], ['Ts', 'read'], ['Film', 'read'], ['Ten', 'write']],
+  src: WAX + `
+const STIFF = 0.3;
+fn extra(c: vec2i) -> f32 {
+  if (c.x < 0 || c.y < 0 || c.x >= grid.nx || c.y >= grid.ny) { return 0.0; }
+  let o = c.x + c.y * grid.nx; let drained = Film[2 * o + 1];
+  if (drained <= 0.0 || Film[2 * o] <= params.wax3.w) { return 0.0; }
+  return min(params.dev.z * drained / STIFF, 1.0) * max(viscosity(1.0, Ts[o]) - viscosity(Fs[o], Ts[o]), 0.0);
+}
+fn Uf(c0: vec2i) -> f32 { let c = clamp(c0, vec2i(0), vec2i(grid.nx, grid.ny - 1)); return U[c.x + c.y * (grid.nx + 1)]; }
+fn Vf(c0: vec2i) -> f32 { let c = clamp(c0, vec2i(0), vec2i(grid.nx - 1, grid.ny)); return V[c.x + c.y * grid.nx]; }
+const X = vec2i(1, 0); const Y = vec2i(0, 1);
+fn normalX(c: vec2i) -> f32 { return 2.0 * extra(c) * (Uf(c + X) - Uf(c)) / grid.h; }
+fn normalY(c: vec2i) -> f32 { return 2.0 * extra(c) * (Vf(c + Y) - Vf(c)) / grid.h; }
+fn shear(c: vec2i) -> f32 { return 0.25 * (extra(c) + extra(c - X) + extra(c - Y) + extra(c - X - Y)) * ((Uf(c) - Uf(c - Y)) + (Vf(c) - Vf(c - X))) / grid.h; }
+` + onGrid(`
+  if (c.x > nx || c.y > ny) { return; }
+  let o = c.x + c.y * (nx + 1);
+  if (c.x > 0 && c.x < nx && c.y < ny) { Ten[2 * o] += (normalX(c) - normalX(c - X) + shear(c + Y) - shear(c)) / h; }
+  if (c.y > 0 && c.y < ny && c.x < nx) { Ten[2 * o + 1] += (normalY(c) - normalY(c - Y) + shear(c + X) - shear(c)) / h; }`),
 };
 
 // ---------- pressure projection and multigrid ----------

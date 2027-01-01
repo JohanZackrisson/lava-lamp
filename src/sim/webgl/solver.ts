@@ -203,7 +203,8 @@ export class WebGLSim implements Solver {
     if (!blobs && !(min > 0)) return this.blobs.counts;
     const C = blobs ? this.readColours() : [this.readField('F').data], Tf = this.readField('T'), T = Tf.data;
     const removed = this.inclusions.update(C, T, min);
-    const live = this.blobs.filmLive, flow = blobs && live ? { U: this.readField('U').data, V: this.readField('V').data, h: this.h } : undefined;
+    const live = this.blobs.filmLive, flow = blobs && this.blobs.active.filter(a => a).length > 1
+      ? { U: this.readField('U').data, V: this.readField('V').data, P: this.readField('P').data, h: this.h } : undefined;
     const sorted = blobs && this.blobs.update(C, T, this.p, elapsed, this.umax * this.p.blobEvery / this.h, flow);
     if (blobs && (live || this.blobs.filmLive)) this.uploadFilm();
     if (removed || sorted) {
@@ -324,6 +325,11 @@ export class WebGLSim implements Solver {
     };
     this.C.forEach((Ck, c) => { if (this.blobs.active[c]) add(Ck[0], 0); });
     if (this.blobs.openings.length) add(Ftotal, 1);
+    if (this.blobs.filmLive && !first && (p.filmSuction ?? 1) > 0) {
+      k.run('filmStress', this.Ten[1], { N, h, tU: this.U[0], tV: this.V[0], tF: Ftotal, tT: this.T[0], tTen: this.Ten[0],
+        tFilm: this.film, now: this.time - this.filmTime, suction: p.filmSuction ?? 1, ...this.material });
+      this.Ten.reverse();
+    }
     if (first) k.clear(this.Ten[0]);
   }
 

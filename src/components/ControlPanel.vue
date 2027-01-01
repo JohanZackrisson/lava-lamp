@@ -157,7 +157,8 @@ function copyProfile() {
         <RangeControl v-model="settings.surfactant" label="Surfactant" :min="0" :max="1" :step="0.01" :format="v => { const x = (1 + 9 * v) ** 2; return v.toFixed(2) + ` (×${x < 10 ? x.toFixed(1) : x.toFixed(0)} slower film drainage)`; }" />
         <p class="note">
           Blobs that touch join only once the liquid film between them has drained: about the
-          drainage time, longer when the film is cool and thick or the wax skin has set. Surfactant
+          drainage time for a 1 cm contact pressed gently, sooner for small blobs and hard bumps, longer
+          when the film is cool and thick or the wax skin has set. Surfactant
           stiffens the surfaces so the film drains slower: 0 = clean (blobs merge quickly), 1 =
           strongly stabilised (they mostly bounce). At 0 s the wax is one field and joins on contact.
         </p>

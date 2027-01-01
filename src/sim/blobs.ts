@@ -15,8 +15,11 @@
 //     merge may follow, and is counted);
 //   - where blobs of different colours touch, a film of liquid is between them. Each cell of it keeps
 //     how far it has drained (0 fresh, 1 drained through). It drains fastest where the blobs are
-//     closest and the wax is warm, moves with the flow, and refills over FILM_RECOVERY once the
-//     blobs part;
+//     closest and the wax is warm, in proportion to how hard they are pressed together, and by
+//     1/width² of the contact. A pull (the film's pressure below that around it) refills it at the
+//     same rate, and tears it if it is nearly drained. It moves with the flow, resists being pulled
+//     apart (filmStress in the solvers), and once the blobs part refills as fast as the gap lets
+//     liquid in;
 //   - where a film first drains through (after about mergeTime at its thinnest spot) it breaks, and
 //     the opening spreads along it from there, at openingSpeed. The liquid left in it, far more than
 //     in a real film that thin, is moved outside as the opening passes (squeeze). In the opened part the solver takes
@@ -26,7 +29,7 @@
 //     A contact that ends first counts as a bounce.
 
 import { spread } from './inclusions';
-import { viscosityAt, sigmaAt, type SimParams } from './physics';
+import { viscosityAt, sigmaAt, referenceDensity, type SimParams } from './physics';
 
 export const BLOB_COLOURS = 4;
 
@@ -42,8 +45,16 @@ const MIN_BLOB = 1;
  */
 export const TINY_BLOB = 30;
 
-/** Time (s) in which the film between two blobs that have parted refills to 1/e of what had drained. */
-export const FILM_RECOVERY = 1;
+/** Times (s) in which a film refills to 1/e of what had drained once its blobs have parted: with their
+ *  surfaces still within 2 cells of each other, and further apart. */
+export const FILM_RECOVERY = 1, FILM_LOST = 0.2;
+/** The contact that mergeTime is for: pressed by this much (Pa, the pressure inside a blob of 1 cm
+ *  radius at 10 mN/m) over this width (m). */
+const PRESS_REF = 1, WIDTH_REF = 0.01;
+/** Limits on how much a contact's width may slow or speed up its drainage. */
+const WIDTH_SLOWEST = 1, WIDTH_FASTEST = 8;
+/** A film drained this far breaks when its blobs are pulled apart: the suction draws their surfaces together. */
+const PULL_BREAK = 0.8;
 /** Cells either side of a contact that count as its film when it opens. */
 const FILM_REACH = 3;
 /** Arrival time of an opening that is not coming. */
@@ -59,8 +70,8 @@ export interface Film {
   profile: number[]; length: number; x: number; y: number; angle: number;
 }
 
-/** The flow at the end of a round, to carry the films along: face velocities (m/s) and cell size (m). */
-export interface Flow { U: Float32Array; V: Float32Array; h: number }
+/** The flow at the end of a round, for the films: face velocities (m/s), pressure (Pa) and cell size (m). */
+export interface Flow { U: Float32Array; V: Float32Array; P: Float32Array; h: number }
 
 export interface BlobCounts {
   /** blobs now (pieces of at least MIN_BLOB cells) */
@@ -77,9 +88,8 @@ export interface BlobCounts {
 
 /**
  * How long two blobs must stay in contact before they join (s): the set film drainage time
- * p.filmDrainage, scaled by
+ * p.filmDrainage, for a contact PRESS_REF and WIDTH_REF (drain takes the real ones), scaled by
  *   - the liquid film's viscosity at the contact temperature (a thicker film drains slower),
- *   - the tension (weaker tension squeezes the film less hard),
  *   - the skin: the wax at the contact must flow to join. Its viscosity at that temperature
  *     against the molten value, and divided by its molten fraction (at least 0.05), so a blob
  *     whose surface has set bounces for 20 times longer or more,
@@ -90,9 +100,8 @@ export interface BlobCounts {
 export function mergeTime(p: SimParams, T: number): number {
   const fl = Math.min(1, Math.max(0, (T - p.Tsolid) / (p.Tliquid - p.Tsolid)));
   const film = viscosityAt(p, 2, T) / viscosityAt(p, 2, p.Tmu);
-  const tension = sigmaAt(p, p.Tmu) / Math.max(sigmaAt(p, T), 1e-12);
   const skin = viscosityAt(p, 1, T) / viscosityAt(p, 1, p.Tmu) / Math.max(fl, 0.05);
-  return p.filmDrainage * film * tension * skin * (1 + 9 * (p.surfactant ?? 0)) ** 2;
+  return p.filmDrainage * film * skin * (1 + 9 * (p.surfactant ?? 0)) ** 2;
 }
 
 /**
@@ -105,7 +114,8 @@ export function openingSpeed(p: SimParams, T: number, h: number): number {
 }
 
 interface Blob { colour: number; cells: number[]; volume: number }
-interface Contact { a: number; b: number; cells: Set<number> }
+/** press: the pressure in the film over the liquid around it (Pa; negative: the blobs are pulling apart) */
+interface Contact { a: number; b: number; cells: Set<number>; press: number }
 /** A film that broke at (x, y) (cells) at time t, opening at speed v (cells/s). */
 interface Opening { x: number; y: number; t: number; v: number }
 
@@ -175,7 +185,7 @@ export class BlobTracker {
       if (colours[0] === colours[1]) continue;   // joined through a third blob this round
       let o = opening.get(c);
       const spot = this.thinnest(c), most = this.drained[spot], needs = mergeTime(p, T[spot]);
-      if (!o && most >= 1 - 1e-6) o = { x: spot % nx, y: Math.floor(spot / nx), t: this.clock, v: openingSpeed(p, T[spot], h) / h };
+      if (!o && (most >= 1 - 1e-6 || c.press < 0 && most >= PULL_BREAK)) o = { x: spot % nx, y: Math.floor(spot / nx), t: this.clock, v: openingSpeed(p, T[spot], h) / h };
       let opened = 0, open: number[] = [];
       if (o) {
         const at = new Map<number, number>();   // when the opening reaches each cell, from now
@@ -234,7 +244,7 @@ export class BlobTracker {
   /**
    * Carries the films with the flow and drains them for one round. A cell of a contact takes over
    * the film that was within 2 cells of where its liquid came from (none: a fresh film), and then
-   * drains by elapsed/mergeTime at its own temperature in the thinnest quarter of the film, and
+   * drains by elapsed/mergeTime at its own temperature, times the pressure and width of the contact, in the thinnest quarter of the film, and
    * slower by the square of the thickness elsewhere (the drainage rate of a film pressed between two
    * surfaces, Reynolds). A film whose blobs have parted refills.
    */
@@ -257,8 +267,15 @@ export class BlobTracker {
       return value;
     };
     if (this.filmLive) {
-      const keep = Math.exp(-elapsed / FILM_RECOVERY);
-      for (let q = 0; q < n; q++) { const v = keep * from(q, 0.75); if (v > 0.02) now[q] = v; }
+      const near = (q: number) => {   // wax of two colours within 2 cells
+        const seen = new Set<number>();
+        for (const r of this.around([q], 2)) for (let k = 0; k < BLOB_COLOURS; k++) if (C[k][r] > MEMBER) seen.add(k);
+        return seen.size > 1;
+      };
+      for (let q = 0; q < n; q++) {
+        const v = from(q, 0.75);
+        if (v > 0.02) now[q] = v * Math.exp(-elapsed / (near(q) ? FILM_RECOVERY : FILM_LOST));
+      }
     }
     // the liquid left in a cell and its neighbours stands for the film's thickness there
     const gap = (q: number) => {
@@ -270,7 +287,9 @@ export class BlobTracker {
       const gaps = new Map<number, number>();
       for (const q of c.cells) gaps.set(q, gap(q));
       const thin = [...gaps.values()].sort((a, b) => a - b)[Math.floor(gaps.size / 4)];
-      for (const [q, g] of gaps) now[q] = Math.max(0, from(q, 2)) + elapsed / mergeTime(p, T[q]) * Math.min(1, thin / g) ** 2;
+      let push = 1;
+      if (flow) { c.press = this.pressure(C, T, p, c, flow); push = c.press / PRESS_REF * this.narrowness(c, flow.h); }
+      for (const [q, g] of gaps) now[q] = Math.max(0, Math.max(0, from(q, 2)) + push * elapsed / mergeTime(p, T[q]) * Math.min(1, thin / g) ** 2);
     }
     this.drained = now;
   }
@@ -292,6 +311,32 @@ export class BlobTracker {
     // a step between two cells of a slanting film is no gap in it
     for (let k = 1; k < profile.length - 1; k++) if (profile[k] < 0) profile[k] = Math.min(profile[k - 1], profile[k + 1]);
     return { profile, length: cells * h, x, y, angle };
+  }
+
+  /**
+   * The pressure in a film over that in the liquid around it (Pa), from the solver's pressure, with
+   * the weight of the liquid taken out. The median over the contact: some of its cells
+   * are partly wax, which holds the blob's own higher pressure.
+   */
+  private pressure(C: Float32Array[], T: Float32Array, p: SimParams, c: Contact, flow: Flow): number {
+    const { nx } = this, rho0 = referenceDensity(p);
+    const level = (q: number) => flow.P[q] + (p.rho2 * (1 - p.beta2 * (T[q] - p.Tref)) - rho0) * p.g * Math.floor(q / nx) * flow.h;
+    const film = [...c.cells].map(level).sort((a, b) => a - b);
+    let s = 0, m = 0;
+    for (const q of this.around(c.cells, 6)) if (C[0][q] + C[1][q] + C[2][q] + C[3][q] < MEMBER) { s += level(q); m++; }
+    return m ? film[film.length >> 1] - s / m : PRESS_REF;
+  }
+
+  /**
+   * How a contact's width changes its drainage: by 1/width², as for a film between two surfaces that
+   * hold the liquid still (Reynolds). Limited for wide contacts, which trap a lens of liquid and
+   * break near its rim, and for narrow ones, which the grid cannot measure.
+   */
+  private narrowness(c: Contact, h: number): number {
+    const { nx } = this;
+    let x0 = Infinity, x1 = 0, y0 = Infinity, y1 = 0;
+    for (const q of c.cells) { const i = q % nx, j = Math.floor(q / nx); x0 = Math.min(x0, i); x1 = Math.max(x1, i); y0 = Math.min(y0, j); y1 = Math.max(y1, j); }
+    return Math.min(WIDTH_FASTEST, Math.max(WIDTH_SLOWEST, (WIDTH_REF / (h * Math.hypot(x1 - x0, y1 - y0))) ** 2));
   }
 
   /** The most drained cell of a contact; of several, the one nearest their middle. */
@@ -437,7 +482,7 @@ export class BlobTracker {
           if (b < 0) continue;
           const key = a * blobs.length + b;
           let c = out.get(key);
-          if (!c) out.set(key, c = { a, b, cells: new Set() });
+          if (!c) out.set(key, c = { a, b, cells: new Set(), press: PRESS_REF });
           c.cells.add(q); c.cells.add(r);
         }
       }

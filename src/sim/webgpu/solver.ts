@@ -43,6 +43,8 @@ interface BindGroups {
   colours: { sweep: Record<'first' | 'second', Record<'x' | 'y', Bound>>; copy: Bound; bodiesInit: Bound; curvature: Bound; curvatureFill: Bound; tension: Bound[] }[];
   /** ... and of the wax as a whole, where a film between blobs has opened */
   openTension: Bound;
+  /** the stress in the films between blobs (KERNELS.filmStress) */
+  filmStress: Bound;
   sumColours: Bound;
   momentumBlobs: Bound[][];
   stats: Bound; reduce: Bound[];
@@ -341,6 +343,7 @@ export class WebGPUSim implements Solver {
         };
       }),
       openTension: this.bind('tension', { grid, params, variant: this.variants.black, Cs: Fnew, Ks: this.K, Ts: this.T[1], Film: this.film, Ten: this.Ten }),
+      filmStress: this.bind('filmStress', { grid, params, U: U[0], V: V[0], Fs: Fnew, Ts: this.T[1], Film: this.film, Ten: this.Ten }),
       sumColours: this.bind('sumColours', { grid, C0: this.C[0][2], C1: this.C[1][2], C2: this.C[2][2], C3: this.C[3][2], Fout: F[2] }),
       momentumBlobs: [0, 1].map(k => {
         const [Ueval, Veval] = k ? [U[2], V[2]] : [U[0], V[0]];
@@ -392,16 +395,16 @@ export class WebGPUSim implements Solver {
     const blobs = this.blobsOn && this.coloursLive, min = this.p.freezeF ? 0 : this.p.minBubble;
     if (!blobs && !(min > 0)) return this.blobs.counts;
     const generation = this.generation, n = this.nx * this.ny;
-    const live = this.blobs.filmLive, velocity = (b: GPUBuffer) => blobs && live ? this.readBuffer(b) : null;
-    const [C, T, U, V] = await Promise.all([
+    const live = this.blobs.filmLive, read = blobs && this.blobs.active.filter(a => a).length > 1, flow = (b: GPUBuffer) => read ? this.readBuffer(b) : null;
+    const [C, T, U, V, P] = await Promise.all([
       blobs ? this.readColours() : this.readBuffer(this.F[0]).then(F => [F.slice(0, n)]),
       this.readBuffer(this.T[0]).then(T => T.slice(0, n)),
-      velocity(this.U[0]), velocity(this.V[0]),
+      flow(this.U[0]), flow(this.V[0]), flow(this.P),
     ]);
     if (generation !== this.generation) return this.blobs.counts;
     const removed = this.inclusions.update(C, T, min);
     const sorted = blobs && this.blobs.update(C, T, this.p, elapsed, this.umax * this.p.blobEvery / this.h,
-      U && V ? { U, V, h: this.h } : undefined);
+      U && V && P ? { U, V, P, h: this.h } : undefined);
     if (blobs && (live || this.blobs.filmLive)) this.uploadFilm();
     if (removed || sorted) {
       const F = blobs ? totalWax(C, n) : new Float32Array(C[0]);
@@ -428,7 +431,7 @@ export class WebGPUSim implements Solver {
     a.set([p.hWall, p.hCap, p.hFan, 0], 32);
     a.set([th.k1, th.k2, th.rc1, th.rc2], 36);
     a.set([p.beta1, p.beta2, p.Tref, p.meltShrink ?? 0], 40);
-    a.set([p.rho1 - rho0, p.rho2 - rho0, 0, 0], 44);
+    a.set([p.rho1 - rho0, p.rho2 - rho0, p.filmSuction ?? 1, 0], 44);
     a.set([p.Tsolid, p.Tliquid, th.latV, p.mushC], 48);
     a.set([p.mushEps, p.Tmu, p.muSlope1, p.muSlope2], 52);
     a.set([p.sigmaSlope, p.wallFilm ?? 0, p.bottomWetting ?? 0, this.time - this.filmTime], 56);
@@ -478,6 +481,7 @@ export class WebGPUSim implements Solver {
       this.dispatch(pass, bg.curvature, nx, ny); this.dispatch(pass, bg.curvatureFill, nx, ny);
       this.dispatch(pass, bg.openTension, nx + 1, ny + 1);
     }
+    if (this.blobs.filmLive && !first && (this.p.filmSuction ?? 1) > 0) this.dispatch(pass, this.bg.filmStress, nx + 1, ny + 1);
   }
 
   /**

@@ -44,6 +44,8 @@ export interface SimParams {
    * blobs.ts (1 if not set). 0: all of the film opens at once.
    */
   filmOpening?: number;
+  /** how strongly the film between two blobs resists being pulled apart or sheared (filmStress; 1 if not set, 0: off) */
+  filmSuction?: number;
   /** surfactant on the wax surfaces, 0 (clean) to 1: stretches the film drainage time (mergeTime) */
   surfactant: number;
   /** how often the blobs are sorted out (s of simulated time) */
@@ -179,7 +181,7 @@ export const DEFAULTS: SimParams = {
   wetting: 1,                  // the glycol-water liquid wets the glass; the wax does not
   bottomWetting: 1,            // but the wax wets the bottom: it meets it at a small angle and spreads
   wallFilm: 0.1,               // enough to lift a drop resting against the glass off it in about 2 s
-  filmDrainage: 1, filmOpening: 1, surfactant: 0.15, blobEvery: 0.1,  // surfactant 0.15: films drain 5.5× slower than clean
+  filmDrainage: 1, filmOpening: 1, filmSuction: 1, surfactant: 0.15, blobEvery: 0.1,  // surfactant 0.15: films drain 5.5× slower than clean
   minBubble: 3,                // a pocket or speck under 3 cells of volume is removed
   g: 9.81,
 
