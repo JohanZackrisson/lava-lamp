@@ -941,21 +941,24 @@ void main(){
     col = mix(mix(vec3(0.05,0.05,0.07), liquid, 0.18), 0.8*blobColour(k1), a);
     col = mix(col, vec3(0.0), 0.6*edge);
     if (blobs == 1) {
-      // the colours within R cells, by distance, to draw the film wide enough to read its shade
+      // the colours within R cells, by distance: where the largest two are equal is the middle of the
+      // film, drawn as a line as wide as the outline in the heat view
       float R = clamp(3.0*float(N.x)/128.0, 1.5, 3.0);
-      vec2 q = b/h - 0.5; ivec2 i0 = ivec2(floor(q)); vec4 s = vec4(0); vec2 film = vec2(0); float open = 0.0;
+      vec2 q = b/h - 0.5; ivec2 i0 = ivec2(floor(q)); vec4 s = vec4(0); vec2 film = vec2(0); float open = 0.0, total = 0.0;
       for (int dy=-2; dy<=3; dy++) for (int dx=-2; dx<=3; dx++) {
         ivec2 k = i0 + ivec2(dx,dy); vec2 r = q - vec2(k);
         if (all(greaterThanEqual(k, ivec2(0))) && all(lessThan(k, N))) {
           float near = max(1.0 - dot(r,r)/(R*R), 0.0); vec2 m = texelFetch(tFilm,k,0).rg;
-          s += near*vec4(texelFetch(tC0,k,0).r, texelFetch(tC1,k,0).r, texelFetch(tC2,k,0).r, texelFetch(tC3,k,0).r);
+          total += near; s += near*vec4(texelFetch(tC0,k,0).r, texelFetch(tC1,k,0).r, texelFetch(tC2,k,0).r, texelFetch(tC3,k,0).r);
           if (m.g >= 0.0) { film += near*vec2(m.g, 1.0); open += m.r <= now ? near : 0.0; }
         }
       }
       largestTwo(s, k1, k2);
-      float meet = 2.0*s[k2]/max(s[k1]+s[k2], 1e-6);
-      // black to white as the film drains, red where it has opened
-      if (film.y > 0.0) col = mix(col, mix(vec3(film.x/film.y), vec3(0.9,0.1,0.1), open/film.y), smoothstep(0.1, 0.3, meet)*smoothstep(0.05, 0.3, f));
+      float mid = (s[min(k1,k2)] - s[max(k1,k2)])/max(s[k1]+s[k2], 1e-6), line = 1.0 - smoothstep(0.5, 1.6, abs(mid)/max(fwidth(mid), 1e-4));
+      if (film.y > 0.3*total && f > 0.4) {
+        col = mix(col, 0.8*blobColour(k1), smoothstep(0.3, 0.45, film.y/total)*(1.0 - smoothstep(0.3, 0.6, abs(mid))));   // the blobs up to the line: the film's own width is the grid's, not real
+        col = mix(col, mix(vec3(film.x/film.y), vec3(0.9,0.1,0.1), open/film.y), line);   // black to white as it drains, red where it has opened
+      }
     }
   } else if (mode > 0) {
     ivec2 k = ivec2(floor(b/h + 0.5));

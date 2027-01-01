@@ -973,6 +973,24 @@ fn heatColour(t0: f32) -> vec3f {
   let dd = m1 - m2; let ddw = max(fwidth(dd), 1e-4);
   let joined = textureLoad(filmTex, clamp(vec2i(floor(b / h)), vec2i(0), vec2i(view.nx - 1, view.ny - 1)), 0).r <= view.now.x;   // the film has opened here
   let split = select(0.0, 1.0 - smoothstep(0.5, 1.6, dd / ddw), view.blobs == 1 && m2 > 0.1 && !joined);
+  // the blob view: the colours within R cells, by distance (see the WebGL shader); here because
+  // fwidth must come before the first return
+  var two = vec2i(0); var film = vec2f(0.0); var open = 0.0; var total = 0.0; var mid = 0.0; var line = 0.0;
+  if (view.mode == 4 && view.blobs == 1) {
+    let R = clamp(3.0 * f32(view.nx) / 128.0, 1.5, 3.0);
+    var s = vec4f(0.0);
+    for (var dy = -2; dy <= 3; dy++) { for (var dx = -2; dx <= 3; dx++) {
+      let k = i + vec2i(dx, dy); let r = q - vec2f(k);
+      if (all(k >= vec2i(0)) && k.x < view.nx && k.y < view.ny) {
+        let near = max(1.0 - dot(r, r) / (R * R), 0.0); let m = textureLoad(filmTex, k, 0).rg;
+        total += near; s += near * Cat(k);
+        if (m.g >= 0.0) { film += near * vec2f(m.g, 1.0); open += select(0.0, near, m.r <= view.now.x); }
+      }
+    } }
+    two = largestTwo(s);
+    mid = (s[min(two.x, two.y)] - s[max(two.x, two.y)]) / max(s[two.x] + s[two.y], 1e-6);
+    line = 1.0 - smoothstep(0.5, 1.6, abs(mid) / max(fwidth(mid), 1e-4));
+  }
   let L = view.L; let Hs = view.Hs;
   let outside = max(max(-b.x, b.x - L), max(-b.y, b.y - Hs));
   let bg = mix(vec3f(0.04, 0.025, 0.03), vec3f(0.07, 0.045, 0.05), fc.y / view.res.y);
@@ -1008,21 +1026,10 @@ fn heatColour(t0: f32) -> vec3f {
     col = mix(mix(vec3f(0.05, 0.05, 0.07), liquid, 0.18), 0.8 * blobColour(own.x), a);
     col = mix(col, vec3f(0.0), 0.6 * edge);
     if (view.blobs == 1) {
-      // the colours within R cells, by distance, to draw the film wide enough to read its shade
-      let R = clamp(3.0 * f32(view.nx) / 128.0, 1.5, 3.0);
-      var s = vec4f(0.0); var film = vec2f(0.0); var open = 0.0;
-      for (var dy = -2; dy <= 3; dy++) { for (var dx = -2; dx <= 3; dx++) {
-        let k = i + vec2i(dx, dy); let r = q - vec2f(k);
-        if (all(k >= vec2i(0)) && k.x < view.nx && k.y < view.ny) {
-          let near = max(1.0 - dot(r, r) / (R * R), 0.0); let m = textureLoad(filmTex, k, 0).rg;
-          s += near * Cat(k);
-          if (m.g >= 0.0) { film += near * vec2f(m.g, 1.0); open += select(0.0, near, m.r <= view.now.x); }
-        }
-      } }
-      let two = largestTwo(s);
-      let meet = 2.0 * s[two.y] / max(s[two.x] + s[two.y], 1e-6);
-      // black to white as the film drains, red where it has opened
-      if (film.y > 0.0) { col = mix(col, mix(vec3f(film.x / film.y), vec3f(0.9, 0.1, 0.1), open / film.y), smoothstep(0.1, 0.3, meet) * smoothstep(0.05, 0.3, f)); }
+      if (film.y > 0.3 * total && f > 0.4) {
+        col = mix(col, 0.8 * blobColour(two.x), smoothstep(0.3, 0.45, film.y / total) * (1.0 - smoothstep(0.3, 0.6, abs(mid))));   // the blobs up to the line: the film's own width is the grid's, not real
+        col = mix(col, mix(vec3f(film.x / film.y), vec3f(0.9, 0.1, 0.1), open / film.y), line);   // black to white as it drains, red where it has opened
+      }
     }
   } else if (view.mode > 0) {
     let k = vec2i(floor(b / h + 0.5));
