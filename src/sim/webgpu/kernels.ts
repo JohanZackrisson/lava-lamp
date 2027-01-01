@@ -1,7 +1,7 @@
 // WGSL compute kernels of the WebGPU solver, plus the drawing shader. Each kernel lists its
 // bindings as [name, kind]; the solver creates bind groups from the same lists by name.
 
-import { FLOOR_REACH, SMALL_SOLVE_CELLS, SMALL_BODY, SMALL_FIT, SMALL_FIT_SIGMA } from '../physics';
+import { SMALL_SOLVE_CELLS, SMALL_BODY, SMALL_FIT, SMALL_FIT_SIGMA } from '../physics';
 
 type Axis = 'x' | 'y';
 export type BindingKind = 'grid' | 'params' | 'level' | 'reduce' | 'variant' | 'read' | 'write' | 'read4' | 'write4';
@@ -419,12 +419,10 @@ KERNELS.curvature = {
   src: CELL_AT + PLIC + BODIES + `
 // cells beyond the walls hold liquid in proportion to the wetting, below the bottom wax (see the WebGL kernel)
 var<private> floorWet: f32;   // the bottom's wetting near this cell (set first in main)
-fn floorWetting(c: vec2i) -> f32 {   // none where another blob stands on the floor (see the WebGL kernel)
+fn floorWetting(c: vec2i) -> f32 {   // none where another blob stands on the floor in the same column (see the WebGL kernel)
   if (c.y > 3) { return params.wax3.z; }
   var other = 0.0;
-  for (var j = 0; j <= 2; j++) { for (var i = max(c.x - ${FLOOR_REACH}, 0); i <= min(c.x + ${FLOOR_REACH}, grid.nx - 1); i++) {
-    other = max(other, Ft[i + j * grid.nx] - Fs[i + j * grid.nx]);
-  } }
+  for (var j = 0; j <= 2; j++) { other = max(other, Ft[c.x + j * grid.nx] - Fs[c.x + j * grid.nx]); }
   return params.wax3.z * (1.0 - clamp(other, 0.0, 1.0));
 }
 fn ghost(c: vec2i, f: f32) -> f32 { return select(f * (1.0 - params.wall.x), f + (1.0 - f) * floorWet, c.y < 0); }
