@@ -52,8 +52,9 @@ export type StateField = 'F' | 'T' | 'U' | 'V' | 'P';
 export interface SimState {
   params: SimParams; time: number; steps: number;
   /** C: the wax's colours (blobs.ts), one after the other, if blobs were on; D: in cells holding
-   *  both liquids, the wax's temperature minus the water's (missing: 0) */
-  fields: Record<StateField, Float32Array<ArrayBuffer>> & { C?: Float32Array<ArrayBuffer>; D?: Float32Array<ArrayBuffer> };
+   *  both liquids, the wax's temperature minus the water's (missing: 0); W: how far the films between
+   *  blobs have drained (missing: none has) */
+  fields: Record<StateField, Float32Array<ArrayBuffer>> & { C?: Float32Array<ArrayBuffer>; D?: Float32Array<ArrayBuffer>; W?: Float32Array<ArrayBuffer> };
 }
 
 export interface Solver {

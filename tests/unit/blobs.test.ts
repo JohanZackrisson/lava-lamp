@@ -122,7 +122,7 @@ describe('blob bookkeeping', () => {
   });
 
   it('drains a film faster when pressed harder and where it is narrow, refills it when pulled, and tears it when nearly drained', () => {
-    const p = { ...DEFAULTS, filmDrainage: 1, surfactant: 0 }, h = 1e-3;
+    const clean = { ...DEFAULTS, filmDrainage: 1, surfactant: 0 }, p = { ...clean, filmDrainage: 5 }, h = 1e-3;
     const weight = (p.rho2 * (1 - p.beta2 * (p.Tmu - p.Tref)) - referenceDensity(p)) * p.g * h;   // the solver's pressure leaves out the rest
     const flow = (film: number) => {   // still liquid, with this pressure (Pa) in the middle columns, where the blobs meet
       const P = new Float32Array(n);
@@ -132,19 +132,33 @@ describe('blob bookkeeping', () => {
     const most = (t: BlobTracker) => Math.max(...t.film.filter((_, i) => i % 2 === 1));
     const pair = (r: number) => { const C = fields(); disc(C, 0, 18 - r, 20, r); disc(C, 1, 18 + r, 20, r); return C; };
     const after = (pa: number, r = 6) => { const t = new BlobTracker(nx, ny); t.update(pair(r), warm, p, 0.1, 1, flow(pa)); t.update(pair(r), warm, p, 0.1, 1, flow(pa)); return t; };
-    expect(most(after(0.02)) / most(after(0.01))).toBeCloseTo(2, 0);
-    expect(most(after(0.01, 4))).toBeGreaterThan(most(after(0.01, 14)));
-    const t = after(0.05), pressed = most(t);
-    t.update(pair(6), warm, p, 0.1, 1, flow(-0.02));
+    expect(most(after(1)) / most(after(0.5))).toBeCloseTo(2, 1);
+    expect(most(after(0.5, 4))).toBeGreaterThan(most(after(0.5, 14)));
+    // blobs that only rest against each other: half the rate at the reference pressure, however light
+    const rest = 2 * 0.5 * 0.1 / mergeTime(p, p.Tmu);
+    for (const pa of [0.01, 0, -0.05]) expect(most(after(pa))).toBeCloseTo(rest, 6);
+    const t = after(1), pressed = most(t);
+    t.update(pair(6), warm, p, 0.1, 1, flow(-0.3));
     expect(most(t)).toBeGreaterThan(0);
     expect(most(t)).toBeLessThan(pressed);
     // at 90%: a pull breaks it, light pressing does not yet
     for (const [pa, openings] of [[-1e-3, 1], [1e-3, 0]] as const) {
       const u = new BlobTracker(nx, ny);
-      for (let k = 0; k < 9; k++) u.update(pair(6), warm, p, 0.1, 1);
-      u.update(pair(6), warm, p, 0.1, 1, flow(pa));
+      for (let k = 0; k < 9; k++) u.update(pair(6), warm, clean, 0.1, 1);
+      u.update(pair(6), warm, clean, 0.1, 1, flow(pa));
       expect(u.openings).toHaveLength(openings);
     }
+  });
+
+  it('carries on with a half-drained film after a snapshot', () => {
+    const p = { ...DEFAULTS, filmDrainage: 1, surfactant: 0 }, t = new BlobTracker(nx, ny), u = new BlobTracker(nx, ny);
+    const pair = () => { const C = fields(); disc(C, 0, 12, 20, 6); disc(C, 1, 24, 20, 6); return C; };
+    expect(t.savedFilm()).toBeUndefined();
+    for (let k = 0; k < 5; k++) t.update(pair(), warm, p, 0.1, 1);
+    u.restoreFilm(t.savedFilm()!);
+    expect(u.filmLive).toBe(true);
+    for (const b of [t, u]) b.update(pair(), warm, p, 0.1, 1);
+    expect([...u.film]).toEqual([...t.film]);
   });
 
   it('joins a tiny blob on contact, and lets a tiny piece keep its colour next to its parent', () => {

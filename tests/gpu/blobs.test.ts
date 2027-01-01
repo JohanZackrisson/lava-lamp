@@ -1,6 +1,6 @@
 // Blobs (blobs.ts): the wax as separate colours that join only after the film between them drains.
 import { describe, expect, it } from 'vitest';
-import { DEFAULTS, crossoverTemperature, type SimParams } from '../../src/sim';
+import { DEFAULTS, captureState, crossoverTemperature, parseState, serializeState, type SimParams } from '../../src/sim';
 import type { Solver } from '../../src/sim/types';
 import { engines, field, maxAbs, maxDiff } from './engines';
 
@@ -66,6 +66,12 @@ describe.each(engines)('$name', ({ make, available }) => {
     sim.loadState({ params: sim.p, time: 0, steps: 0, fields: { F, T, D, U: new Float32Array((nx + 1) * ny), V: new Float32Array(nx * (ny + 1)), P: new Float32Array(n) } });
     await sim.labelBlobs(sim.p.blobEvery);
     expect(sim.blobs.counts.blobs).toBe(2);
+    await run(sim, 1.5);
+    // a snapshot taken now keeps the half-drained film
+    const copy = await make({ ...DEFAULTS });
+    copy.loadState(parseState(serializeState(await captureState(sim))));
+    expect(Math.max(...sim.blobs.film.filter((_, i) => i % 2 === 1))).toBeGreaterThan(0.3);
+    expect(copy.blobs.film.filter((_, i) => i % 2 === 1)).toEqual(sim.blobs.film.filter((_, i) => i % 2 === 1));
     while (sim.time < 3 && !sim.blobs.counts.merges) await run(sim, 0.1);
     // a film that drained at the same rate whatever the size would need over 5 s; the blobs part after 2
     expect(sim.blobs.counts).toMatchObject({ blobs: 1, merges: 1, bounces: 0 });

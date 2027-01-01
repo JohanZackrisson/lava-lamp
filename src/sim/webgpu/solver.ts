@@ -249,6 +249,7 @@ export class WebGPUSim implements Solver {
     this.setColours(f.C ? Array.from({ length: BLOB_COLOURS }, (_, c) => f.C!.subarray(c * f.F.length, (c + 1) * f.F.length)) : null, f.F);
     this.V0 = f.F.reduce((a, b) => a + b, 0);
     this.time = s.time; this.steps = s.steps;
+    if (f.W) { this.blobs.restoreFilm(f.W); this.uploadFilm(); }
     this.stats = { ...this.stats, vol1: this.V0, vol0: this.V0 };
     this.computeStatsAsync();
   }

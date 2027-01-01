@@ -153,10 +153,16 @@ bookkeeping:
 - **Films:** where pieces of different colours touch there is a film of liquid, and each cell of it
   keeps how far it has drained. The thinnest quarter of the film drains through in the film
   drainage time, the rest slower by the square of its thickness. The film moves with the flow.
-- **Pressing and pulling:** the drainage time is for a contact 1 cm wide pressed by 1 Pa. It goes
-  faster in proportion to the film's pressure over that of the liquid around it, taken from the
-  solver, and by 1/width² (Reynolds), up to 8 times faster (a contact wider than 1 cm traps a lens of liquid and breaks near its rim, so its width does not slow it). So a small blob's film drains
-  sooner than a large one's. When the blobs pull apart the pressure turns negative and the film
+- **Pressing and pulling:** the drainage time is for a contact 1 cm wide pressed by half a
+  pascal. It goes faster in proportion to the film's pressure over that of the liquid around it, taken from the
+  solver, and by 1/width, up to 4 times faster. An even film would go by 1/width² (Reynolds), but
+  larger ones thin unevenly and are measured to go by about width^-0.8 (Manev and Tsekov,
+  arXiv:1006.3177). A contact wider than 1 cm traps a lens of liquid and breaks near its rim, so
+  its width does not slow it. So a small blob's film drains sooner than a large one's.
+- **Resting:** blobs that only lean on each other press with next to nothing, but a thin spot still
+  forms and breaks. Unless they are pulled apart, the film drains at no less than half the
+  rate above: about 11 s at 50 °C and the default surfactant.
+- **Pulling:** when the blobs pull apart the pressure turns negative and the film
   refills at the same rate, but one that is 80% drained or more breaks instead. Once they have
   parted it is lost over about a second while the surfaces are within 2 cells, and over 0.2 s
   further apart. A blob that comes back soon carries on from there.

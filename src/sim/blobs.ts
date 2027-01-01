@@ -16,7 +16,7 @@
 //   - where blobs of different colours touch, a film of liquid is between them. Each cell of it keeps
 //     how far it has drained (0 fresh, 1 drained through). It drains fastest where the blobs are
 //     closest and the wax is warm, in proportion to how hard they are pressed together, and by
-//     1/width² of the contact. A pull (the film's pressure below that around it) refills it at the
+//     1/width of the contact, but never slower than a resting film's (REST_RATE). A pull (the film's pressure below that around it) refills it at the
 //     same rate, and tears it if it is nearly drained. It moves with the flow, resists being pulled
 //     apart (filmStress in the solvers), and once the blobs part refills as fast as the gap lets
 //     liquid in;
@@ -48,11 +48,15 @@ export const TINY_BLOB = 30;
 /** Times (s) in which a film refills to 1/e of what had drained once its blobs have parted: with their
  *  surfaces still within 2 cells of each other, and further apart. */
 export const FILM_RECOVERY = 1, FILM_LOST = 0.2;
-/** The contact that mergeTime is for: pressed by this much (Pa, the pressure inside a blob of 1 cm
+/** The contact that mergeTime is for: pressed by this much (Pa, half the pressure inside a blob of 1 cm
  *  radius at 10 mN/m) over this width (m). */
-const PRESS_REF = 1, WIDTH_REF = 0.01;
+const PRESS_REF = 0.5, WIDTH_REF = 0.01;
+/** Blobs that only rest against each other (pulled by less than REST_PULL, Pa) still drain their film at
+ *  this fraction of mergeTime's rate: a real film thins unevenly and breaks at a thin spot, so it does not
+ *  last for ever however lightly it is pressed. */
+const REST_RATE = 0.5, REST_PULL = 0.1;
 /** Limits on how much a contact's width may slow or speed up its drainage. */
-const WIDTH_SLOWEST = 1, WIDTH_FASTEST = 8;
+const WIDTH_SLOWEST = 1, WIDTH_FASTEST = 4;
 /** A film drained this far breaks when its blobs are pulled apart: the suction draws their surfaces together. */
 const PULL_BREAK = 0.8;
 /** Cells either side of a contact that count as its film when it opens. */
@@ -283,7 +287,7 @@ export class BlobTracker {
       for (const q of c.cells) gaps.set(q, gap(q));
       const thin = [...gaps.values()].sort((a, b) => a - b)[Math.floor(gaps.size / 4)];
       let push = 1;
-      if (flow) { c.press = this.pressure(C, T, p, c, flow); push = c.press / PRESS_REF * this.narrowness(c, flow.h); }
+      if (flow) { c.press = this.pressure(C, T, p, c, flow); push = c.press / PRESS_REF * this.narrowness(c, flow.h); if (c.press > -REST_PULL) push = Math.max(push, REST_RATE); }
       for (const [q, g] of gaps) now[q] = Math.max(0, Math.max(0, from(q, 2)) + push * elapsed / mergeTime(p, T[q]) * Math.min(1, thin / g) ** 2);
     }
     this.drained = now;
@@ -304,15 +308,16 @@ export class BlobTracker {
   }
 
   /**
-   * How a contact's width changes its drainage: by 1/width², as for a film between two surfaces that
-   * hold the liquid still (Reynolds). Limited for wide contacts, which trap a lens of liquid and
+   * How a contact's width changes its drainage: by 1/width, between the 1/width² of
+   * an even film (Reynolds) and the width^-0.8 measured for larger ones, which thin unevenly
+   * (Manev and Tsekov, arXiv:1006.3177). Limited for wide contacts, which trap a lens of liquid and
    * break near its rim, and for narrow ones, which the grid cannot measure.
    */
   private narrowness(c: Contact, h: number): number {
     const { nx } = this;
     let x0 = Infinity, x1 = 0, y0 = Infinity, y1 = 0;
     for (const q of c.cells) { const i = q % nx, j = Math.floor(q / nx); x0 = Math.min(x0, i); x1 = Math.max(x1, i); y0 = Math.min(y0, j); y1 = Math.max(y1, j); }
-    return Math.min(WIDTH_FASTEST, Math.max(WIDTH_SLOWEST, (WIDTH_REF / (h * Math.hypot(x1 - x0, y1 - y0))) ** 2));
+    return Math.min(WIDTH_FASTEST, Math.max(WIDTH_SLOWEST, WIDTH_REF / (h * Math.hypot(x1 - x0, y1 - y0))));
   }
 
   /** The most drained cell of a contact; of several, the one nearest their middle. */
@@ -394,6 +399,15 @@ export class BlobTracker {
       if (on && !out.has(on)) out.set(on, o);
     }
     return out;
+  }
+
+  /** How far the films have drained, for a snapshot (none: no films). */
+  savedFilm(): Float32Array<ArrayBuffer> | undefined { return this.filmLive ? Float32Array.from(this.drained) : undefined; }
+
+  /** Carries on with the films of a snapshot. Those that had broken break again in the next round. */
+  restoreFilm(drained: Float32Array): void {
+    this.drained.set(drained);
+    this.writeFilm(new Float32Array(drained.length).fill(NEVER));
   }
 
   private writeFilm(arrival: Float32Array): void {
