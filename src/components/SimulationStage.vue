@@ -21,8 +21,9 @@ const exp = (x: number) => x.toExponential(1);
     <div v-if="settings.view === 3" class="legend" aria-label="Heat colour scale">
       <span>{{ HEAT_SCALE[0] }} °C</span><i></i><span>{{ HEAT_SCALE[1] }} °C</span>
     </div>
-    <div v-if="settings.view === 4" class="legend blobs" aria-label="Film drainage between blobs">
+    <div v-if="settings.view === 4" class="legend blobs" aria-label="Colour groups of the blobs, and film drainage between them">
       <template v-if="hud.blobsOn">
+        <div>simulation's colour groups: <b v-for="k in 4" :key="k" :class="'group g' + k"></b></div>
         <div>film: new <i class="film"></i> about to break, <b class="open"></b> open</div>
         <div>{{ hud.merges }} merged, {{ hud.bounces }} bounced</div>
       </template>

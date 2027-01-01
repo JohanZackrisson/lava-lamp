@@ -940,7 +940,11 @@ vec3 heatColour(float t){
 }
 // the blob view: the wax and its outline, and the film's colours from fresh to about to break (the
 // same as .legend i.film in style.css)
-const vec3 BLOB = vec3(0.17,0.16,0.18), OUTLINE = vec3(0.45,0.46,0.50), OPEN = vec3(1.0,0.12,0.1);
+// The simulation's colour groups, in hues the film's scale does not use (the same as .legend .group
+// in style.css): the outline, and FILL of it inside.
+vec3 groupColour(int k){ return k == 0 ? vec3(0.78,0.54,0.34) : k == 1 ? vec3(0.60,0.46,0.90) : k == 2 ? vec3(0.90,0.50,0.74) : vec3(0.74,0.76,0.78); }
+const float FILL = 0.32;
+const vec3 OPEN = vec3(1.0,0.12,0.1);
 vec3 filmColour(float d){ return d < 0.5 ? mix(vec3(0.2,0.45,1.0), vec3(0.1,0.85,0.55), 2.0*d) : mix(vec3(0.1,0.85,0.55), vec3(1.0,0.9,0.15), 2.0*d-1.0); }
 void largestTwo(vec4 v, out int k1, out int k2){
   k1 = 0; for (int k=1; k<4; k++) if (v[k] > v[k1]) k1 = k;
@@ -998,9 +1002,10 @@ void main(){
     col = mix(col, vec3(1.0), 0.25*(1.0 - smoothstep(0.5, 1.5, iso)));
     col = mix(col, vec3(0.75,0.95,1.0), 0.8*max(edge, split));
   } else if (mode == 4) {
-    // the blobs dark with a grey outline; only the film between two touching ones is coloured, by how far it has drained
-    col = mix(mix(vec3(0.05,0.05,0.07), liquid, 0.18), BLOB, a);
-    col = mix(col, OUTLINE, edge);
+    // each blob in the colour of its group, muted, and the film between two touching ones by how far it has drained
+    int k1, k2; largestTwo(cs, k1, k2);
+    col = mix(mix(vec3(0.05,0.05,0.07), liquid, 0.18), FILL*groupColour(k1), a);
+    col = mix(col, groupColour(k1), edge);
     if (blobs == 1) {
       // the colours within R cells, by distance: where the largest two are equal is the middle of the
       // film, drawn as a line as wide as the outline in the heat view
@@ -1014,7 +1019,7 @@ void main(){
           if (m.g >= 0.0) film += near;
         }
       }
-      int k1, k2; largestTwo(s, k1, k2);
+      largestTwo(s, k1, k2);
       float mid = (s[min(k1,k2)] - s[max(k1,k2)])/max(s[k1]+s[k2], 1e-6), line = 1.0 - smoothstep(0.5, 1.6, abs(mid)/max(fwidth(mid), 1e-4));
       // the film here: of its cells straight across it, the most drained (that is where it breaks), and whether it has opened
       vec2 across = vec2(dFdx(mid), dFdy(mid)); across /= max(length(across), 1e-12);
@@ -1026,7 +1031,7 @@ void main(){
         if (m.g >= 0.0) { drained = max(drained, m.g); opened = opened || m.r <= now; }
       }
       if (film > 0.3*total && f > 0.4 && s[k2] > 0.2*s[k1])
-        col = mix(col, BLOB, smoothstep(0.3, 0.45, film/total)*(1.0 - smoothstep(0.3, 0.6, abs(mid))));   // the blobs up to the line: the film's own width is the grid's, not real
+        col = mix(col, FILL*groupColour(k1), smoothstep(0.3, 0.45, film/total)*(1.0 - smoothstep(0.3, 0.6, abs(mid))));   // the blobs up to the line: the film's own width is the grid's, not real
       if (drained >= 0.0 && s[k2] > 0.2*s[k1] && s[k1]+s[k2] > 0.3*total) col = mix(col, opened ? OPEN : filmColour(min(drained, 1.0)), line);
     }
   } else if (mode > 0) {

@@ -982,7 +982,9 @@ fn Tat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny 
 fn Cat(c: vec2i) -> vec4f { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny - 1)); let o = q.x + q.y * view.nx;
   return vec4f(C0b[o], C1b[o], C2b[o], C3b[o]); }
 // the blob view (see the WebGL shader)
-const BLOB = vec3f(0.17, 0.16, 0.18); const OUTLINE = vec3f(0.45, 0.46, 0.50); const OPEN = vec3f(1.0, 0.12, 0.1);
+fn groupColour(k: i32) -> vec3f {
+  return select(select(select(vec3f(0.74, 0.76, 0.78), vec3f(0.90, 0.50, 0.74), k == 2), vec3f(0.60, 0.46, 0.90), k == 1), vec3f(0.78, 0.54, 0.34), k == 0); }
+const FILL = 0.32; const OPEN = vec3f(1.0, 0.12, 0.1);
 fn filmColour(d: f32) -> vec3f {
   return select(mix(vec3f(0.1, 0.85, 0.55), vec3f(1.0, 0.9, 0.15), 2.0 * d - 1.0), mix(vec3f(0.2, 0.45, 1.0), vec3f(0.1, 0.85, 0.55), 2.0 * d), d < 0.5); }
 fn largestTwo(v0: vec4f) -> vec2i {
@@ -1075,12 +1077,13 @@ fn heatColour(t0: f32) -> vec3f {
     col = mix(col, vec3f(1.0), 0.25 * (1.0 - smoothstep(0.5, 1.5, iso)));
     col = mix(col, vec3f(0.75, 0.95, 1.0), 0.8 * max(edge, split));
   } else if (view.mode == 4) {
-    // the blobs dark with a grey outline; only the film between two touching ones is coloured, by how far it has drained
-    col = mix(mix(vec3f(0.05, 0.05, 0.07), liquid, 0.18), BLOB, a);
-    col = mix(col, OUTLINE, edge);
+    // each blob in the colour of its group, muted, and the film between two touching ones by how far it has drained
+    let group = groupColour(largestTwo(select(vec4f(f, 0.0, 0.0, 0.0), cc, view.blobs == 1)).x);
+    col = mix(mix(vec3f(0.05, 0.05, 0.07), liquid, 0.18), FILL * group, a);
+    col = mix(col, group, edge);
     if (view.blobs == 1) {
       if (film > 0.3 * total && f > 0.4 && both) {
-        col = mix(col, BLOB, smoothstep(0.3, 0.45, film / total) * (1.0 - smoothstep(0.3, 0.6, abs(mid))));   // the blobs up to the line: the film's own width is the grid's, not real
+        col = mix(col, FILL * groupColour(two.x), smoothstep(0.3, 0.45, film / total) * (1.0 - smoothstep(0.3, 0.6, abs(mid))));   // the blobs up to the line: the film's own width is the grid's, not real
       }
       if (drained >= 0.0 && both && waxNear > 0.3 * total) { col = mix(col, select(filmColour(min(drained, 1.0)), OPEN, opened), line); }
     }
