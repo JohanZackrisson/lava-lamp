@@ -51,8 +51,13 @@ const NEVER = 1e9;
 
 /** The liquid film between two touching blobs: at its most drained spot the contact time so far (as
  *  if drained at the present rate) and the time it needs (s), and the temperature (°C); how far
- *  its least drained spot has come (0 to 1); and the fraction of it that has opened. */
-export interface Film { colours: [number, number]; time: number; needs: number; T: number; least: number; opened: number }
+ *  its least drained spot has come (0 to 1); and the fraction of it that has opened. For drawing it:
+ *  how far it has drained at even steps along it, from its left end (0 to 1, 2: opened, −1: no film
+ *  there), its length (m), its middle (cells) and its direction (rad, pointing right). */
+export interface Film {
+  colours: [number, number]; time: number; needs: number; T: number; least: number; opened: number;
+  profile: number[]; length: number; x: number; y: number; angle: number;
+}
 
 /** The flow at the end of a round, to carry the films along: face velocities (m/s) and cell size (m). */
 export interface Flow { U: Float32Array; V: Float32Array; h: number }
@@ -171,11 +176,11 @@ export class BlobTracker {
       let o = opening.get(c);
       const spot = this.thinnest(c), most = this.drained[spot], needs = mergeTime(p, T[spot]);
       if (!o && most >= 1 - 1e-6) o = { x: spot % nx, y: Math.floor(spot / nx), t: this.clock, v: openingSpeed(p, T[spot], h) / h };
-      let opened = 0;
+      let opened = 0, open: number[] = [];
       if (o) {
         const at = new Map<number, number>();   // when the opening reaches each cell, from now
         for (const [q, d] of this.alongFilm(c, o)) at.set(q, (o.v > 0 ? o.t + d / o.v : o.t) - this.clock);
-        const open = [...c.cells].filter(q => at.get(q)! <= 0);
+        open = [...c.cells].filter(q => at.get(q)! <= 0);
         if (this.squeeze(C, blobs, c, open)) changed = true;
         opened = open.length / c.cells.size;
         if (opened === 1) {
@@ -190,7 +195,7 @@ export class BlobTracker {
       let least = 1;
       for (const q of c.cells) least = Math.min(least, this.drained[q]);
       const time = Math.min(1, most) * needs;
-      this.films.push({ colours, time, needs, T: T[spot], least, opened });
+      this.films.push({ colours, time, needs, T: T[spot], least, opened, ...this.along(c, new Set(open), h) });
       if (time / needs > longest / Math.max(longestNeeds, 1e-12)) { longest = time; longestNeeds = needs; }
     }
     this.writeFilm(arrival);
@@ -268,6 +273,25 @@ export class BlobTracker {
       for (const [q, g] of gaps) now[q] = Math.max(0, from(q, 2)) + elapsed / mergeTime(p, T[q]) * Math.min(1, thin / g) ** 2;
     }
     this.drained = now;
+  }
+
+  /** The film of a contact from its left end to its right one, for drawing (see Film). */
+  private along(c: Contact, open: Set<number>, h: number): Pick<Film, 'profile' | 'length' | 'x' | 'y' | 'angle'> {
+    const { nx } = this, n = c.cells.size, at = (q: number) => [q % nx, Math.floor(q / nx)];
+    let x = 0, y = 0, xx = 0, xy = 0, yy = 0;
+    for (const q of c.cells) { const [a, b] = at(q); x += a / n; y += b / n; }
+    for (const q of c.cells) { const [a, b] = at(q); xx += (a - x) ** 2; xy += (a - x) * (b - y); yy += (b - y) ** 2; }
+    const angle = 0.5 * Math.atan2(2 * xy, xx - yy), cos = Math.cos(angle), sin = Math.sin(angle);   // its long axis, pointing right
+    const place = new Map([...c.cells].map(q => { const [a, b] = at(q); return [q, (a - x) * cos + (b - y) * sin] as const; }));
+    const first = Math.min(...place.values()), cells = Math.max(...place.values()) - first + 1;
+    const profile: number[] = Array(Math.floor(cells + 0.5)).fill(-1);
+    for (const [q, s] of place) {
+      const k = Math.floor(s - first + 0.5);
+      profile[k] = Math.max(profile[k], open.has(q) ? 2 : Math.min(1, this.drained[q]));
+    }
+    // a step between two cells of a slanting film is no gap in it
+    for (let k = 1; k < profile.length - 1; k++) if (profile[k] < 0) profile[k] = Math.min(profile[k - 1], profile[k + 1]);
+    return { profile, length: cells * h, x, y, angle };
   }
 
   /** The most drained cell of a contact; of several, the one nearest their middle. */

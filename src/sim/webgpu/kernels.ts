@@ -937,8 +937,10 @@ fn Vat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny)
 fn Tat(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny - 1)); return Tb[q.x + q.y * view.nx]; }
 fn Cat(c: vec2i) -> vec4f { let q = clamp(c, vec2i(0), vec2i(view.nx - 1, view.ny - 1)); let o = q.x + q.y * view.nx;
   return vec4f(C0b[o], C1b[o], C2b[o], C3b[o]); }
-fn blobColour(k: i32) -> vec3f {
-  return select(select(select(vec3f(0.80, 0.47, 0.65), vec3f(0.0, 0.62, 0.45), k == 2), vec3f(0.34, 0.71, 0.91), k == 1), vec3f(0.90, 0.62, 0.0), k == 0); }
+// the blob view (see the WebGL shader)
+const BLOB = vec3f(0.17, 0.16, 0.18); const OUTLINE = vec3f(0.45, 0.46, 0.50); const OPEN = vec3f(1.0, 0.12, 0.1);
+fn filmColour(d: f32) -> vec3f {
+  return select(mix(vec3f(0.1, 0.85, 0.55), vec3f(1.0, 0.9, 0.15), 2.0 * d - 1.0), mix(vec3f(0.2, 0.45, 1.0), vec3f(0.1, 0.85, 0.55), 2.0 * d), d < 0.5); }
 fn largestTwo(v0: vec4f) -> vec2i {
   var v = v0; var k1 = 0;
   for (var k = 1; k < 4; k++) { if (v[k] > v[k1]) { k1 = k; } }
@@ -975,7 +977,7 @@ fn heatColour(t0: f32) -> vec3f {
   let split = select(0.0, 1.0 - smoothstep(0.5, 1.6, dd / ddw), view.blobs == 1 && m2 > 0.1 && !joined);
   // the blob view: the colours within R cells, by distance (see the WebGL shader); here because
   // fwidth must come before the first return
-  var two = vec2i(0); var film = vec2f(0.0); var open = 0.0; var total = 0.0; var mid = 0.0; var line = 0.0;
+  var two = vec2i(0); var film = vec3f(0.0); var open = 0.0; var total = 0.0; var mid = 0.0; var line = 0.0; var both = false;
   if (view.mode == 4 && view.blobs == 1) {
     let R = clamp(3.0 * f32(view.nx) / 128.0, 1.5, 3.0);
     var s = vec4f(0.0);
@@ -984,10 +986,10 @@ fn heatColour(t0: f32) -> vec3f {
       if (all(k >= vec2i(0)) && k.x < view.nx && k.y < view.ny) {
         let near = max(1.0 - dot(r, r) / (R * R), 0.0); let m = textureLoad(filmTex, k, 0).rg;
         total += near; s += near * Cat(k);
-        if (m.g >= 0.0) { film += near * vec2f(m.g, 1.0); open += select(0.0, near, m.r <= view.now.x); }
+        if (m.g >= 0.0) { film += near * vec3f(m.g * m.g, 1.0, m.g); open += select(0.0, near, m.r <= view.now.x); }
       }
     } }
-    two = largestTwo(s);
+    two = largestTwo(s); both = s[two.y] > 0.2 * s[two.x];
     mid = (s[min(two.x, two.y)] - s[max(two.x, two.y)]) / max(s[two.x] + s[two.y], 1e-6);
     line = 1.0 - smoothstep(0.5, 1.6, abs(mid) / max(fwidth(mid), 1e-4));
   }
@@ -1021,14 +1023,13 @@ fn heatColour(t0: f32) -> vec3f {
     col = mix(col, vec3f(1.0), 0.25 * (1.0 - smoothstep(0.5, 1.5, iso)));
     col = mix(col, vec3f(0.75, 0.95, 1.0), 0.8 * max(edge, split));
   } else if (view.mode == 4) {
-    // each blob in its colour, and the film between two touching ones from black (fresh) to white (drained: it breaks), red where it has opened
-    let own = largestTwo(select(vec4f(f, 0.0, 0.0, 0.0), cc, view.blobs == 1));
-    col = mix(mix(vec3f(0.05, 0.05, 0.07), liquid, 0.18), 0.8 * blobColour(own.x), a);
-    col = mix(col, vec3f(0.0), 0.6 * edge);
+    // the blobs dark with a grey outline; only the film between two touching ones is coloured, by how far it has drained
+    col = mix(mix(vec3f(0.05, 0.05, 0.07), liquid, 0.18), BLOB, a);
+    col = mix(col, OUTLINE, edge);
     if (view.blobs == 1) {
-      if (film.y > 0.3 * total && f > 0.4) {
-        col = mix(col, 0.8 * blobColour(two.x), smoothstep(0.3, 0.45, film.y / total) * (1.0 - smoothstep(0.3, 0.6, abs(mid))));   // the blobs up to the line: the film's own width is the grid's, not real
-        col = mix(col, mix(vec3f(film.x / film.y), vec3f(0.9, 0.1, 0.1), open / film.y), line);   // black to white as it drains, red where it has opened
+      if (film.y > 0.3 * total && f > 0.4 && both) {
+        col = mix(col, BLOB, smoothstep(0.3, 0.45, film.y / total) * (1.0 - smoothstep(0.3, 0.6, abs(mid))));   // the blobs up to the line: the film's own width is the grid's, not real
+        col = mix(col, mix(filmColour(film.x / max(film.z, 1e-6)), OPEN, open / film.y), line);   // mostly the thinnest cells across it
       }
     }
   } else if (view.mode > 0) {

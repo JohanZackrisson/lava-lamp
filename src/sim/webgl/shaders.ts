@@ -878,8 +878,10 @@ vec3 heatColour(float t){
   const vec3 c6 = vec3(25.131126,-12.242669,-23.070325);
   return clamp(c0+t*(c1+t*(c2+t*(c3+t*(c4+t*(c5+t*c6))))), 0.0, 1.0);
 }
-// the blob view's colours (the same as BLOB_SWATCHES in SimulationStage.vue)
-vec3 blobColour(int k){ return k == 0 ? vec3(0.90,0.62,0.0) : k == 1 ? vec3(0.34,0.71,0.91) : k == 2 ? vec3(0.0,0.62,0.45) : vec3(0.80,0.47,0.65); }
+// the blob view: the wax and its outline, and the film's colours from fresh to about to break (the
+// same as filmColour in FilmGraph.vue)
+const vec3 BLOB = vec3(0.17,0.16,0.18), OUTLINE = vec3(0.45,0.46,0.50), OPEN = vec3(1.0,0.12,0.1);
+vec3 filmColour(float d){ return d < 0.5 ? mix(vec3(0.2,0.45,1.0), vec3(0.1,0.85,0.55), 2.0*d) : mix(vec3(0.1,0.85,0.55), vec3(1.0,0.9,0.15), 2.0*d-1.0); }
 void largestTwo(vec4 v, out int k1, out int k2){
   k1 = 0; for (int k=1; k<4; k++) if (v[k] > v[k1]) k1 = k;
   k2 = k1 == 0 ? 1 : 0; for (int k=0; k<4; k++) if (k != k1 && v[k] > v[k2]) k2 = k;
@@ -936,28 +938,27 @@ void main(){
     col = mix(col, vec3(1.0), 0.25*(1.0 - smoothstep(0.5, 1.5, iso)));
     col = mix(col, vec3(0.75,0.95,1.0), 0.8*max(edge, split));
   } else if (mode == 4) {
-    // each blob in its colour, and the film between two touching ones from black (fresh) to white (drained: it breaks), red where it has opened
-    int k1, k2; largestTwo(cs, k1, k2);
-    col = mix(mix(vec3(0.05,0.05,0.07), liquid, 0.18), 0.8*blobColour(k1), a);
-    col = mix(col, vec3(0.0), 0.6*edge);
+    // the blobs dark with a grey outline; only the film between two touching ones is coloured, by how far it has drained
+    col = mix(mix(vec3(0.05,0.05,0.07), liquid, 0.18), BLOB, a);
+    col = mix(col, OUTLINE, edge);
     if (blobs == 1) {
       // the colours within R cells, by distance: where the largest two are equal is the middle of the
       // film, drawn as a line as wide as the outline in the heat view
       float R = clamp(3.0*float(N.x)/128.0, 1.5, 3.0);
-      vec2 q = b/h - 0.5; ivec2 i0 = ivec2(floor(q)); vec4 s = vec4(0); vec2 film = vec2(0); float open = 0.0, total = 0.0;
+      vec2 q = b/h - 0.5; ivec2 i0 = ivec2(floor(q)); vec4 s = vec4(0); vec3 film = vec3(0); float open = 0.0, total = 0.0;
       for (int dy=-2; dy<=3; dy++) for (int dx=-2; dx<=3; dx++) {
         ivec2 k = i0 + ivec2(dx,dy); vec2 r = q - vec2(k);
         if (all(greaterThanEqual(k, ivec2(0))) && all(lessThan(k, N))) {
           float near = max(1.0 - dot(r,r)/(R*R), 0.0); vec2 m = texelFetch(tFilm,k,0).rg;
           total += near; s += near*vec4(texelFetch(tC0,k,0).r, texelFetch(tC1,k,0).r, texelFetch(tC2,k,0).r, texelFetch(tC3,k,0).r);
-          if (m.g >= 0.0) { film += near*vec2(m.g, 1.0); open += m.r <= now ? near : 0.0; }
+          if (m.g >= 0.0) { film += near*vec3(m.g*m.g, 1.0, m.g); open += m.r <= now ? near : 0.0; }
         }
       }
-      largestTwo(s, k1, k2);
+      int k1, k2; largestTwo(s, k1, k2);
       float mid = (s[min(k1,k2)] - s[max(k1,k2)])/max(s[k1]+s[k2], 1e-6), line = 1.0 - smoothstep(0.5, 1.6, abs(mid)/max(fwidth(mid), 1e-4));
-      if (film.y > 0.3*total && f > 0.4) {
-        col = mix(col, 0.8*blobColour(k1), smoothstep(0.3, 0.45, film.y/total)*(1.0 - smoothstep(0.3, 0.6, abs(mid))));   // the blobs up to the line: the film's own width is the grid's, not real
-        col = mix(col, mix(vec3(film.x/film.y), vec3(0.9,0.1,0.1), open/film.y), line);   // black to white as it drains, red where it has opened
+      if (film.y > 0.3*total && f > 0.4 && s[k2] > 0.2*s[k1]) {
+        col = mix(col, BLOB, smoothstep(0.3, 0.45, film.y/total)*(1.0 - smoothstep(0.3, 0.6, abs(mid))));   // the blobs up to the line: the film's own width is the grid's, not real
+        col = mix(col, mix(filmColour(film.x/max(film.z, 1e-6)), OPEN, open/film.y), line);   // mostly the thinnest cells across it
       }
     }
   } else if (mode > 0) {

@@ -2,6 +2,7 @@
 // The simulation canvas, the full-screen button and the read-outs underneath.
 import { computed, onMounted, ref } from 'vue';
 import { HEAT_SCALE, hud, settings, start } from '../controller';
+import FilmGraph from './FilmGraph.vue';
 import { useFullScreen } from '../composables/useFullScreen';
 
 const stage = ref<HTMLElement | null>(null);
@@ -11,8 +12,6 @@ const fullLabel = computed(() => isFull.value ? 'Exit full screen' : 'Full scree
 
 onMounted(() => { start(() => canvas.value!).catch(e => console.error(e)); });
 
-// the colours of the blob view, as blobColour in the drawing shaders draws them
-const BLOB_SWATCHES = ['#bb8300', '#4a95bd', '#008361', '#a76589'];
 const exp = (x: number) => x.toExponential(1);
 </script>
 
@@ -23,20 +22,21 @@ const exp = (x: number) => x.toExponential(1);
     <div v-if="settings.view === 3" class="legend" aria-label="Heat colour scale">
       <span>{{ HEAT_SCALE[0] }} °C</span><i></i><span>{{ HEAT_SCALE[1] }} °C</span>
     </div>
-    <div v-if="settings.view === 4" class="legend blobs" aria-label="Blob colours and film drainage">
+    <div v-if="settings.view === 4" class="legend blobs" aria-label="Film drainage between blobs">
       <template v-if="hud.blobsOn">
-        <div><template v-for="(n, k) in hud.perColour" :key="k"><span v-if="n"><b :style="{ background: BLOB_SWATCHES[k] }"></b>{{ n }} {{ n > 1 ? 'blobs' : 'blob' }}</span></template></div>
-        <div>film: new <i class="film"></i> drained, <b class="open"></b> open</div>
+        <div>film: new <i class="film"></i> about to break, <b class="open"></b> open</div>
+        <div v-if="hud.films.length">magnified: it breaks where the gap closes</div>
         <div v-for="(f, i) in hud.films" :key="i">
-          <b :style="{ background: BLOB_SWATCHES[f.colours[0]] }"></b><b :style="{ background: BLOB_SWATCHES[f.colours[1]] }"></b>
-          <template v-if="f.opened">broken, {{ Math.floor(100 * f.opened) }}% open</template>
-          <template v-else>{{ Math.floor(100 * f.least) }}–{{ Math.floor(100 * f.time / f.needs) }}% drained, {{ f.time.toFixed(1) }} of {{ f.needs.toFixed(1) }} s at {{ f.T.toFixed(1) }} °C</template>
+          <FilmGraph :film="f" :label="hud.films.length > 1 ? i + 1 : 0" />
         </div>
         <div v-if="!hud.films.length">no blobs touching</div>
         <div>{{ hud.merges }} merged, {{ hud.bounces }} bounced</div>
       </template>
       <div v-else>Film drainage time is off: all the wax is one body</div>
     </div>
+    <template v-if="settings.view === 4 && hud.films.length > 1">
+      <b v-for="(at, i) in hud.filmsAt" :key="i" class="filmlabel" :style="{ left: at[0] + 'px', top: at[1] + 'px' }">{{ i + 1 }}</b>
+    </template>
     <div id="stagebtns">
       <button id="fs" title="Full screen (F)" @click="toggle">{{ fullLabel }}</button>
     </div>

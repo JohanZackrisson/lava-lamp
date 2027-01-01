@@ -111,8 +111,8 @@ export const hud = reactive({
   loadedSettings: '',
   /** blobs: their number, bounces, merges and forced merges so far, contacts now */
   blobs: 0, bounces: 0, merges: 0, forced: 0, contacts: 0,
-  /** the films draining now, and the number of blobs of each colour (blobs.ts); blobsOn: whether blobs are in use */
-  films: [] as Film[], perColour: [] as number[], blobsOn: true,
+  /** the films draining now, and where to label them in the blob view (CSS pixels); blobsOn: whether blobs are in use */
+  films: [] as Film[], filmsAt: [] as [number, number][], blobsOn: true,
   /** pockets of liquid inside the wax filled, and specks of wax taken out, so far */
   bubbles: 0, specks: 0,
 });
@@ -385,11 +385,16 @@ function fitCanvas(): void {
 /** Temperatures at the ends of the heat view's colour scale (°C). */
 export const HEAT_SCALE: [number, number] = [40, 60];
 
+/** Metres per canvas pixel for the container to fit the canvas with a margin. */
+function canvasScale(s: Solver): number {
+  const margin = 0.04 * Math.max(s.p.L, s.Hs);
+  return Math.max((s.p.L + 2 * margin) / canvas.width, (s.Hs + 2 * margin) / canvas.height);
+}
+
 /** Scale so the container fits the canvas, centred. */
 function draw(s: Solver): void {
   fitCanvas();
-  const margin = 0.04 * Math.max(s.p.L, s.Hs);
-  const scale = Math.max((s.p.L + 2 * margin) / canvas.width, (s.Hs + 2 * margin) / canvas.height);   // metres per pixel
+  const scale = canvasScale(s);
   s.render({
     res: [canvas.width, canvas.height], view: [-canvas.width * scale / 2, -canvas.height * scale / 2, scale],
     mode: settings.view, wall: Math.max(3 * scale, 0.02 * s.p.L), tRange: HEAT_SCALE,
@@ -414,7 +419,11 @@ function publishStats(s: Solver, now: number): void {
   hud.dtLimit = m === l.advective ? 'flow speed (CFL)' : m === l.capillary ? 'capillary' : m === l.viscous ? 'viscous' : 'heat conduction';
   hud.heatIn = heatInput(s.p); hud.heatOut = st.heatLoss; hud.heatStored = st.heat / 1000;
   hud.Tmax = st.Tmax; hud.Tmin = st.Tmin;
-  hud.blobsOn = s.blobsOn; hud.films = s.blobsOn ? s.blobs.films : []; hud.perColour = s.blobs.perColour;
+  hud.blobsOn = s.blobsOn; hud.films = s.blobsOn ? s.blobs.films : [];
+  // beside each film's middle, in CSS pixels from the canvas's corner
+  const px = s.h / canvasScale(s) * canvas.clientWidth / canvas.width;
+  hud.filmsAt = hud.films.map(f => [
+    canvas.clientWidth / 2 + (f.x + 0.5 - s.nx / 2) * px - 18 * Math.sin(f.angle), canvas.clientHeight / 2 - (f.y + 0.5 - s.ny / 2) * px - 18 * Math.cos(f.angle)]);
   hud.stepsPerFrame = settings.running ? loop.stepsAvg : 0;
   hud.speedRatio = loop.speedAvg;
 }

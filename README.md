@@ -47,8 +47,9 @@ behaves like a real lamp.
 - **Snapshots and settings files.** A run can be remembered in the browser or saved to a file and
   carried on later, and the settings of a lamp can be saved and loaded as a preset.
 - **Views:** liquids, heat, vorticity, speed and blobs, at a chosen playback speed and in full
-  screen. The blob view draws each blob in the colour the solver keeps it in, and the film between
-  two touching blobs spot by spot from black (new) to white (drained: it breaks there), and red where it has opened.
+  screen. The blob view draws the blobs in grey and colours only the film between two touching ones, spot by
+  spot from blue (new) to yellow (about to break), and red where it has opened. A graph shows each
+  film magnified.
 
 ### Milestones
 
