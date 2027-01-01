@@ -2,7 +2,6 @@
 // The simulation canvas, the full-screen button and the read-outs underneath.
 import { computed, onMounted, ref } from 'vue';
 import { HEAT_SCALE, hud, settings, start } from '../controller';
-import FilmGraph from './FilmGraph.vue';
 import { useFullScreen } from '../composables/useFullScreen';
 
 const stage = ref<HTMLElement | null>(null);
@@ -25,18 +24,10 @@ const exp = (x: number) => x.toExponential(1);
     <div v-if="settings.view === 4" class="legend blobs" aria-label="Film drainage between blobs">
       <template v-if="hud.blobsOn">
         <div>film: new <i class="film"></i> about to break, <b class="open"></b> open</div>
-        <div v-if="hud.films.length">magnified: it breaks where the gap closes</div>
-        <div v-for="(f, i) in hud.films" :key="i">
-          <FilmGraph :film="f" :label="hud.films.length > 1 ? i + 1 : 0" />
-        </div>
-        <div v-if="!hud.films.length">no blobs touching</div>
         <div>{{ hud.merges }} merged, {{ hud.bounces }} bounced</div>
       </template>
       <div v-else>Film drainage time is off: all the wax is one body</div>
     </div>
-    <template v-if="settings.view === 4 && hud.films.length > 1">
-      <b v-for="(at, i) in hud.filmsAt" :key="i" class="filmlabel" :style="{ left: at[0] + 'px', top: at[1] + 'px' }">{{ i + 1 }}</b>
-    </template>
     <div id="stagebtns">
       <button id="fs" title="Full screen (F)" @click="toggle">{{ fullLabel }}</button>
     </div>
