@@ -16,16 +16,15 @@
 //   - where blobs of different colours touch, a film of liquid is between them. Each cell of it keeps
 //     how far it has drained (0 fresh, 1 drained through). It drains fastest where the blobs are
 //     closest and the wax is warm, in proportion to how hard they are pressed together, and by
-//     1/width of the contact, but never slower than a resting film's (REST_RATE). A pull (the film's pressure below that around it) refills it at the
-//     same rate, and tears it if it is nearly drained. It moves with the flow, resists being pulled
-//     apart (filmStress in the solvers), and once the blobs part refills as fast as the gap lets
-//     liquid in;
+//     1/width of the contact, but never slower than a resting film's (REST_RATE). A pull (the
+//     film's pressure below that around it) refills it at the same rate, and tears it if it is
+//     nearly drained. It moves with the flow, resists being pulled apart (filmStress in the
+//     solvers), and once the blobs part refills as fast as the gap lets liquid in;
 //   - where a film first drains through (after about mergeTime at its thinnest spot) it breaks, and
 //     the opening spreads along it from there, at openingSpeed. The liquid left in it, far more than
-//     in a real film that thin, is moved outside as the opening passes (squeeze). In the opened part the solver takes
-//     the surface tension from the wax as a whole, so the two blobs are one body there and the
-//     film's edge pulls back, pushing the liquid out ahead of it; the rest of the film still
-//     holds. Once all of it has opened the smaller blob takes the colour of the larger one.
+//     in a real film that thin, is moved outside as the opening passes (squeeze). In the opened
+//     part the solver takes the surface tension from the wax as a whole, so the two blobs are one
+//     body there and the film's edge pulls back; the rest of the film still holds. Once all of it has opened the smaller blob takes the colour of the larger one.
 //     A contact that ends first counts as a bounce.
 
 import { spread } from './inclusions';
@@ -243,7 +242,8 @@ export class BlobTracker {
   /**
    * Carries the films with the flow and drains them for one round. A cell of a contact takes over
    * the film that was within 2 cells of where its liquid came from (none: a fresh film), and then
-   * drains by elapsed/mergeTime at its own temperature, times the pressure and width of the contact, in the thinnest quarter of the film, and
+   * drains by elapsed/mergeTime at its own temperature, times the push on the contact (its pressure
+   * and width, at least REST_RATE unless it is pulled), in the thinnest quarter of the film, and
    * slower by the square of the thickness elsewhere (the drainage rate of a film pressed between two
    * surfaces, Reynolds). A film whose blobs have parted refills.
    */

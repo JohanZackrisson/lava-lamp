@@ -7,6 +7,7 @@
 //   2b. Temperature: carried by the same velocities in the same two sweeps (in cells holding both
 //      liquids, each liquid's heat with that liquid's own volume flux), then conducted (explicitly)
 //      with the bulb's heat flux in at the bottom and losses through walls and cap.
+//   2c. Blobs (blobs.ts): each colour's own tension, and the extra stress of the films between them.
 //   3. Momentum: SSP-RK2 (Heun). Each stage adds advection (3rd-order upwind), viscous stress,
 //      surface tension and body forces, then projects onto divergence-free velocities by solving
 //      the variable-density pressure equation with geometric multigrid. Both stages use the new

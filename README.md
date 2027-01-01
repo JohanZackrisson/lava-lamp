@@ -29,8 +29,11 @@ behaves like a real lamp.
 - **Melting.** The wax is set below 40 °C and fully molten at 48 °C, takes 200 J/g of latent heat
   to melt, and set wax is held in place and is 10% denser. Molten wax and the liquid thin as
   they warm, and the tension between them falls.
-- **Blobs.** Blobs that touch bounce until the film of liquid between them has drained, then
-  merge. A surfactant setting slows the draining. The liquid wets the glass and the wax does not,
+- **Blobs.** Blobs that touch are held apart by a film of liquid, which drains spot by spot: faster
+  the harder they press and the smaller the contact. It breaks where it is thinnest and opens from
+  there, so the blobs merge without trapping liquid. Blobs that part sooner bounce, and the film
+  refills. Blobs at rest against each other merge within seconds. A surfactant setting slows the
+  draining. The liquid wets the glass and the wax does not,
   but the wax wets the bottom, which stands in for the coil. Specks and pockets too small for the
   grid are removed, with their volume kept.
 - **Presets:**
@@ -45,10 +48,12 @@ behaves like a real lamp.
   - *Two blobs collide*: a blob 2 °C over the crossover rises into one 2 °C under it as that one sinks,
     with no heating or cooling.
 - **Snapshots and settings files.** A run can be remembered in the browser or saved to a file and
-  carried on later, and the settings of a lamp can be saved and loaded as a preset.
+  carried on later, with the films between the blobs as they were, and the settings of a lamp can be
+  saved and loaded as a preset.
 - **Views:** liquids, heat, vorticity, speed and blobs, at a chosen playback speed and in full
-  screen. The blob view draws each blob in the colour group the solver keeps it in, and the film between two touching ones spot by
-  spot from blue (new) to yellow (about to break), and red where it has opened.
+  screen. The Blobs view draws each blob in the colour group the solver keeps it in, and the film
+  between two touching ones spot by spot, from blue (new) to yellow (about to break), and red where
+  it has opened.
 
 ### Milestones
 
@@ -110,13 +115,15 @@ SSP-RK2 with 3rd-order upwind advection and variable viscosity, and a variable-d
 projection by geometric multigrid. On top of that come a temperature field carried by the flow
 and conducted, buoyancy from temperature, melting by the enthalpy–porosity method (Voller &
 Prakash 1987), and blob colours that keep touching blobs apart until the film between them
-drains. Units are SI.
+has drained and opened. Units are SI.
 
 [docs/ALGORITHM.md](docs/ALGORITHM.md) explains each step, and the header comment of
 `src/sim/webgl/solver.ts` describes one time step in detail. The values and where they come from
 are in `DEFAULTS` in `src/sim/physics.ts` and in docs/PLAN.md.
 
-Known gaps: the Marangoni force of a varying tension is not included, heat is carried as
+Known gaps: the Marangoni force of a varying tension is not included, the film between two blobs
+holds them together less than a real one (its stiffness is limited by the time step) and its drainage
+times are estimates, heat is carried as
 temperature so the total is conserved only approximately where wax and liquid swap places, and
 the rotation terms of liquid-sim's moving tank are still in the kernels, always zero.
 
@@ -145,9 +152,9 @@ results on every machine. Set `HARDWARE_GPU=1` to run them on the graphics card 
 | `tests/gpu/buoyancy.test.ts` | a layer heated from below starts to convect within 5% of the textbook Rayleigh number (1296, fixed flux below, fixed temperature above); a wax blob warmer than 50 °C rises, a cooler one sinks, one at the crossover stays still; a liquid warmer above than below stays at rest |
 | `tests/gpu/melting.test.ts` | solid wax stays in place even when 3% lighter than the liquid, and rises once molten; heating a slab of wax puts every joule into sensible plus latent heat, and without latent heat the same heat makes it far hotter |
 | `tests/gpu/state.test.ts` | a run saved to a snapshot and loaded into a fresh solver carries on exactly as the original |
-| `tests/unit/blobs.test.ts` | a piece that pinches off gets a colour of its own; touching blobs join once the film has drained, and a contact that ends early counts as a bounce; the film drains fastest where the blobs are closest and warmest, opens from there with each blob's volume kept, and refills once they part, faster the wider the gap; pressing harder and a narrower contact drain it sooner, and a pull refills it or tears it; cold, skinned blobs take longer to join; the colours add up to the wax fraction |
+| `tests/unit/blobs.test.ts` | a piece that pinches off gets a colour of its own; touching blobs join once the film has drained, and a contact that ends early counts as a bounce; the film drains fastest where the blobs are closest and warmest, opens from there with each blob's volume kept, and refills once they part, faster the wider the gap; pressing harder and a narrower contact drain it sooner, and a pull refills it or tears it; blobs that only rest together still drain it; a half-drained film carries on after a snapshot; cold, skinned blobs take longer to join; the colours add up to the wax fraction |
 | `tests/unit/settings.test.ts` | settings files round-trip every parameter, ignore unknown keys and wrong types, run older files as they were saved, and refuse other files |
-| `tests/gpu/blobs.test.ts` | two colliding blobs stay apart until the film has drained, then join; with a stiffer film they bounce; a small blob merges with a large one while it slides along it; a single drop moves exactly as with one wax field |
+| `tests/gpu/blobs.test.ts` | two colliding blobs stay apart until the film has drained, then join; with a stiffer film they bounce; a small blob merges with a large one while it slides along it, and a snapshot taken meanwhile keeps the film; a single drop moves exactly as with one wax field |
 | `tests/gpu/walls.test.ts` | a drop resting against the glass is lifted off it with its volume kept, and stays put without the film |
 | `tests/unit/inclusions.test.ts` | pockets of liquid in the wax and specks of wax below the size are removed with the volume kept (also when the body taking it is small) and no hot spot left; larger ones, the wall film and the film between two blobs are left alone |
 | `tests/gpu/inclusions.test.ts` | a two-cell pocket of liquid inside a resting pool is filled at the next round, with the volume kept and the pool still at rest (blobs on and off); a pocket just above the size is kept and, with the small-body curvature, stays still |
