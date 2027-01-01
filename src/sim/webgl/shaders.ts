@@ -1,7 +1,7 @@
 // GLSL fragment shaders of the WebGL2 solver. Each one computes one output texture
 // (one value per pixel = per grid cell or face). See solver.ts for the order they run in.
 
-import { DIRECT_SOLVE_CELLS, SMALL_BODY, SMALL_FIT, SMALL_FIT_SIGMA } from '../physics';
+import { DIRECT_SOLVE_CELLS, FLOOR_REACH, SMALL_BODY, SMALL_FIT, SMALL_FIT_SIGMA } from '../physics';
 
 type Axis = 'x' | 'y';
 
@@ -348,17 +348,18 @@ void main(){
   // the 3×3 neighbours in SMALL rounds (bodiesStep), which covers every body up to SMALL cells
   // across, so all cells of such a body end with the same ranges: the ranges name the body, and
   // every cell of it decides the same way whether it is small. A range wider than SMALL becomes
-  // (0, 4095), "large", and so does every body that touches wax of another colour (bodiesInit).
+  // (0, 4095), "large", and so does every body on the floor, or on glass that the liquid hardly wets
+  // (bodiesInit): the fit knows nothing of the angle at which the surface meets a wall. With it, a
+  // blob alone in a corner flickered at 30–60 mm/s for ever. Touching another blob changes nothing:
+  // the fit sees only the body's own surface. (It used to make a body large, and height functions
+  // then shook every small blob that leaned on another one, at 10–20 mm/s.)
   bodiesInit: HEADER + BODIES + `
-uniform sampler2D tF, tFt;
+uniform sampler2D tF; uniform float wetting;
 void main(){
   ivec2 c = ivec2(gl_FragCoord.xy);
-  float f = texelFetch(tF,c,0).r, other = 0.0;
-  for (int dy=-1; dy<=1; dy++) for (int dx=-1; dx<=1; dx++){
-    ivec2 q = c+ivec2(dx,dy);
-    if (all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, N))) other = max(other, texelFetch(tFt,q,0).r - texelFetch(tF,q,0).r);
-  }
-  vec2 r = other > 0.02 ? vec2(LARGE) : vec2(pack(vec2(c.x,c.x)), pack(vec2(c.y,c.y)));
+  float f = texelFetch(tF,c,0).r;
+  bool wall = c.y == 0 || (wetting < 0.5 && (c.x == 0 || c.x == N.x-1 || c.y == N.y-1));
+  vec2 r = wall ? vec2(LARGE) : vec2(pack(vec2(c.x,c.x)), pack(vec2(c.y,c.y)));
   o = vec4(f > 0.01 ? r : vec2(-1.0), f < 0.99 ? r : vec2(-1.0));
 }`,
   bodiesStep: HEADER + BODIES + `
@@ -383,14 +384,27 @@ void main(){
 
   curvature: HEADER + PLIC + BODIES + `
 #define FIT ${SMALL_FIT}
+#define FLOOR_REACH ${FLOOR_REACH}
 uniform sampler2D tF;
+uniform sampler2D tFt;   // all wax (tF: this colour's)
 uniform sampler2D tR;    // the bodies (bodiesInit)
 uniform float wetting, bottomWet;
 // Cells beyond the walls hold liquid in proportion to the wetting (0: a copy of the cell inside,
 // so the surface meets the wall at 90°; 1: all liquid, so it meets the wall at 180° and wax is
 // pulled off the glass). Below the bottom the wax wets instead, as far as bottomWet (1: all wax,
 // so the wax meets the bottom at a small angle and spreads on it). Only curvature sees these values.
-float ghost(ivec2 c, float f){ return c.y < 0 ? f + (1.0-f)*bottomWet : f*(1.0-wetting); }
+// Where wax of another colour stands on the floor within FLOOR_REACH cells, this colour doesn't spread
+// there (90° instead). Otherwise both blobs were pulled over the same floor cells, which no state
+// satisfies: they threw each other off them again and again, and kept a small blob in a corner jumping.
+float floorWet = 0.0;   // bottomWet as it holds near this cell (set first in main)
+float floorWetting(ivec2 c){
+  if (c.y > 3) return bottomWet;                                // no column or normal reaches the floor
+  float other = 0.0;
+  for (int j=0; j<=2; j++) for (int i=max(c.x-FLOOR_REACH,0); i<=min(c.x+FLOOR_REACH,N.x-1); i++)
+    other = max(other, texelFetch(tFt,ivec2(i,j),0).r - texelFetch(tF,ivec2(i,j),0).r);
+  return bottomWet*(1.0 - clamp(other, 0.0, 1.0));
+}
+float ghost(ivec2 c, float f){ return c.y < 0 ? f + (1.0-f)*floorWet : f*(1.0-wetting); }
 float Fc(ivec2 c){
   float f = clamp(cellAt(tF,c),0.0,1.0);
   bool inside = all(greaterThanEqual(c, ivec2(0))) && all(lessThan(c, N));
@@ -399,7 +413,7 @@ float Fc(ivec2 c){
 // The middle of cell q's PLIC segment (cell units, relative to the centre of cell c) and its length.
 // Cells outside the grid have none, and the normals read the field clamped at the walls (not the
 // wetting ghosts): far simpler code, which the WebGPU engine needs (with Fc there, SwiftShader took
-// minutes to compile the kernel), and the fit is for bodies away from the walls anyway.
+// minutes to compile the kernel); glassSegment stands for the surface a body has against wetted glass.
 bool segment(ivec2 q, ivec2 c, out vec2 p, out float len){
   float f = cellAt(tF,q);
   if (f <= 1e-3 || f >= 1.0-1e-3 || any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, N))) return false;
@@ -419,6 +433,18 @@ bool segment(ivec2 q, ivec2 c, out vec2 p, out float len){
   p = vec2(m.x < 0.0 ? 1.0-r.x : r.x, m.y < 0.0 ? 1.0-r.y : r.y) + vec2(q-c) - 0.5;
   return true;
 }
+// The same for the surface between the wax filling cell q and the film of liquid on the side glass or
+// the cap beside it, which the grid doesn't hold: the cell's face on the wall, by how far the liquid
+// wets it. It closes the outline of a body pressed against the glass, so the body is pulled back to round.
+bool glassSegment(ivec2 q, ivec2 c, out vec2 p, out float len){
+  if (wetting <= 0.0 || cellAt(tF,q) < 0.5 || any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, N))) return false;
+  if (q.x == 0) p = vec2(-0.5, 0.0);
+  else if (q.x == N.x-1) p = vec2(0.5, 0.0);
+  else if (q.y == N.y-1) p = vec2(0.0, 0.5);
+  else return false;
+  p += vec2(q-c); len = wetting;
+  return true;
+}
 // Curvature at cell c of a small body: a circle fitted (least squares, Kasa) to the middles of the
 // PLIC segments within FIT cells, weighted by their length and a Gaussian of their distance, so it
 // follows the body's own shape (a flattened drop gets more curvature at its ends and is pulled
@@ -430,7 +456,7 @@ float fittedCurvature(ivec2 c, vec2 m, vec4 body, bool wax){
     vec2 p; float len; ivec2 q = c+ivec2(dx,dy);
     vec4 bq = texelFetch(tR, clamp(q, ivec2(0), N-1), 0);
     if ((wax ? bq.xy : bq.zw) != (wax ? body.xy : body.zw)) continue;   // only this body's own interface
-    if (!segment(q, c, p, len)) continue;
+    if (!segment(q, c, p, len) && !(wax && glassSegment(q, c, p, len))) continue;
     float z = dot(p,p), t = max(0.0, 1.0 - z/float(FIT*FIT));     // t: tapers the weight to 0 at FIT cells
     float w = len*exp(-z/(2.0*${SMALL_FIT_SIGMA}*${SMALL_FIT_SIGMA}))*t*t;
     if (w <= 0.0) continue;
@@ -451,11 +477,12 @@ float fittedCurvature(ivec2 c, vec2 m, vec4 body, bool wax){
 }
 void main(){
   ivec2 c = ivec2(gl_FragCoord.xy);
+  floorWet = floorWetting(c);
   float fmin = 1.0, fmax = 0.0;
   for (int dy=-1; dy<=1; dy++) for (int dx=-1; dx<=1; dx++){ float f = Fc(c+ivec2(dx,dy)); fmin=min(fmin,f); fmax=max(fmax,f); }
   if (fmax - fmin < 1e-4) { o = vec4(0); return; }            // no interface nearby
   // A body too small for height functions: a drop of wax, or a pocket of liquid inside wax of this
-  // field, at most SMALL cells across and not touching wax of another colour (bodiesInit). Every
+  // field, at most SMALL cells across and not standing on the floor (bodiesInit). Every
   // cell of it gets the curvature of a circle fitted to its own interface near the cell
   // (fittedCurvature), or if none fits, of the circle of the same area, 1/R with R = sqrt(A/π).
   // The test is the body's, not the cell's: with it made per cell (is the body inside a window
@@ -537,9 +564,8 @@ void main(){
   // of κ·∇F over the body, which is exactly zero for a constant κ) drove a pocket 2 cells across
   // off at a growing speed. κ − b·n, with b chosen so the sum is zero over the body (its own cells
   // only, by its ranges in K.yz; all of them lie within SMALL cells), keeps the pull that rounds it
-  // and no push.
-  curvatureFill: HEADER + `
-#define SMALL ${SMALL_BODY}
+  // and no push. Against a wall only the push along it is taken out: across it the wall pushes back.
+  curvatureFill: HEADER + BODIES + `
 uniform sampler2D tK, tF;
 vec2 gradF(ivec2 q){ return 0.5*vec2(cellAt(tF,q+ivec2(1,0)) - cellAt(tF,q-ivec2(1,0)), cellAt(tF,q+ivec2(0,1)) - cellAt(tF,q-ivec2(0,1))); }
 void main(){
@@ -560,6 +586,9 @@ void main(){
     vec2 g = gradF(c); float gl = length(g);
     if (det > 1e-12 && gl > 1e-6) {
       vec2 b = vec2(myy*r.x - mxy*r.y, mxx*r.y - mxy*r.x)/det;
+      vec2 x = unpack(k.y-1.0), y = unpack(k.z-1.0);            // the body's ranges
+      bool side = x.x == 0.0 || x.y == float(N.x-1), lid = y.x == 0.0 || y.y == float(N.y-1);
+      if (side || lid) b = vec2(side ? 0.0 : r.x/mxx, lid ? 0.0 : r.y/myy);
       k.x -= dot(b, g/gl);
     }
     o = vec4(k.x, 1.0, 1.0, k.w); return;

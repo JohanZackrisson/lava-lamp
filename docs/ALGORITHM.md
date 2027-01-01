@@ -90,13 +90,17 @@ The interfacial tension pulls on the surface in proportion to its curvature.
   surface's height to sub-cell accuracy. The curvature is the second derivative of those heights.
 - **Steep surfaces:** where the surface is steep the columns run sideways instead.
 - **Fallback:** where no clean column exists, the curvature is filled in from the neighbours.
-- **Small bodies:** a drop or pocket up to 10 cells across, with no wax of another colour
-  touching it, is too small for height functions. Its curvature comes from a circle fitted
+- **Small bodies:** a drop or pocket up to 10 cells across, not standing on the floor, is too small for height functions. Its curvature comes from a circle fitted
   through the middles of its own interface segments within 5 cells. The part of that curvature
   that would push the body as a whole is taken out. Which bodies count as small is decided per
   body: each cell first finds the extent of the wax (or liquid) connected to it, so every cell of
   a body decides alike. When this was decided per cell, two small blobs 5–10 cells apart pushed
-  each other away (`tests/gpu/small-drops.test.ts` checks that case).
+  each other away (`tests/gpu/small-drops.test.ts` checks that case). A small blob keeps the fit
+  while it touches another blob; against the glass, its face on the glass counts as surface too,
+  and only the push along the glass is taken out. On the floor the fit doesn't apply, because it
+  knows nothing of the angle at which the wax meets the floor (`tests/gpu/corner.test.ts`).
+- **Two blobs on the floor:** wax spreads on the floor, except within 4 cells of another blob
+  standing there. Otherwise both were pulled over the same cells and kept throwing each other off.
 
 The force is applied as balanced-force CSF (continuum surface force). It enters the momentum
 equation exactly the way the pressure gradient does, so a drop at rest stays nearly at rest:

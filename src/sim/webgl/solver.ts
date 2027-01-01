@@ -306,9 +306,9 @@ export class WebGLSim implements Solver {
   /** Curvature of the wax F (one colour, Ft all of them) into K: find its bodies, then the curvature. */
   private curvature(F: Texture, Ft: Texture): void {
     const k = this.k, N = this.gridSize, h = this.h, R = this.R;
-    k.run('bodiesInit', R[0], { N, h, tF: F, tFt: Ft });
+    k.run('bodiesInit', R[0], { N, h, tF: F, wetting: this.p.wetting });
     for (let s = 0; s < SMALL_BODY; s++) { k.run('bodiesStep', R[1], { N, h, tR: R[0] }); R.reverse(); }
-    k.run('curvature', this.Kraw, { N, h, tF: F, tR: R[0], wetting: this.p.wetting, bottomWet: this.p.bottomWetting ?? 0 });
+    k.run('curvature', this.Kraw, { N, h, tF: F, tFt: Ft, tR: R[0], wetting: this.p.wetting, bottomWet: this.p.bottomWetting ?? 0 });
     k.run('curvatureFill', this.K, { N, h, tK: this.Kraw, tF: F, tR: R[0] });
   }
 
