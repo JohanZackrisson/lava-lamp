@@ -1021,7 +1021,7 @@ fn heatColour(t0: f32) -> vec3f {
   let split = select(0.0, 1.0 - smoothstep(0.5, 1.6, dd / ddw), view.blobs == 1 && m2 > 0.1 && !joined);
   // the blob view: the colours within R cells, by distance (see the WebGL shader); here because
   // fwidth must come before the first return
-  var two = vec2i(0); var film = vec3f(0.0); var open = 0.0; var total = 0.0; var mid = 0.0; var line = 0.0; var both = false;
+  var two = vec2i(0); var film = 0.0; var drained = -1.0; var opened = false; var waxNear = 0.0; var total = 0.0; var mid = 0.0; var line = 0.0; var both = false;
   if (view.mode == 4 && view.blobs == 1) {
     let R = clamp(3.0 * f32(view.nx) / 128.0, 1.5, 3.0);
     var s = vec4f(0.0);
@@ -1030,12 +1030,20 @@ fn heatColour(t0: f32) -> vec3f {
       if (all(k >= vec2i(0)) && k.x < view.nx && k.y < view.ny) {
         let near = max(1.0 - dot(r, r) / (R * R), 0.0); let m = textureLoad(filmTex, k, 0).rg;
         total += near; s += near * Cat(k);
-        if (m.g >= 0.0) { film += near * vec3f(m.g * m.g, 1.0, m.g); open += select(0.0, near, m.r <= view.now.x); }
+        if (m.g >= 0.0) { film += near; }
       }
     } }
-    two = largestTwo(s); both = s[two.y] > 0.2 * s[two.x];
+    two = largestTwo(s); both = s[two.y] > 0.2 * s[two.x]; waxNear = s[two.x] + s[two.y];
     mid = (s[min(two.x, two.y)] - s[max(two.x, two.y)]) / max(s[two.x] + s[two.y], 1e-6);
     line = 1.0 - smoothstep(0.5, 1.6, abs(mid) / max(fwidth(mid), 1e-4));
+    // the film here: of its cells straight across it, the most drained (that is where it breaks), and whether it has opened
+    var across = vec2f(dpdx(mid), -dpdy(mid)); across /= max(length(across), 1e-12);
+    for (var dy = -2; dy <= 3; dy++) { for (var dx = -2; dx <= 3; dx++) {
+      let k = i + vec2i(dx, dy); let r = q - vec2f(k);
+      if (any(k < vec2i(0)) || k.x >= view.nx || k.y >= view.ny || abs(r.x * across.y - r.y * across.x) > 0.6 || abs(dot(r, across)) > 2.0) { continue; }
+      let m = textureLoad(filmTex, k, 0).rg;
+      if (m.g >= 0.0) { drained = max(drained, m.g); opened = opened || m.r <= view.now.x; }
+    } }
   }
   let L = view.L; let Hs = view.Hs;
   let outside = max(max(-b.x, b.x - L), max(-b.y, b.y - Hs));
@@ -1071,10 +1079,10 @@ fn heatColour(t0: f32) -> vec3f {
     col = mix(mix(vec3f(0.05, 0.05, 0.07), liquid, 0.18), BLOB, a);
     col = mix(col, OUTLINE, edge);
     if (view.blobs == 1) {
-      if (film.y > 0.3 * total && f > 0.4 && both) {
-        col = mix(col, BLOB, smoothstep(0.3, 0.45, film.y / total) * (1.0 - smoothstep(0.3, 0.6, abs(mid))));   // the blobs up to the line: the film's own width is the grid's, not real
-        col = mix(col, mix(filmColour(film.x / max(film.z, 1e-6)), OPEN, open / film.y), line);   // mostly the thinnest cells across it
+      if (film > 0.3 * total && f > 0.4 && both) {
+        col = mix(col, BLOB, smoothstep(0.3, 0.45, film / total) * (1.0 - smoothstep(0.3, 0.6, abs(mid))));   // the blobs up to the line: the film's own width is the grid's, not real
       }
+      if (drained >= 0.0 && both && waxNear > 0.3 * total) { col = mix(col, select(filmColour(min(drained, 1.0)), OPEN, opened), line); }
     }
   } else if (view.mode > 0) {
     let k = vec2i(floor(b / h + 0.5));

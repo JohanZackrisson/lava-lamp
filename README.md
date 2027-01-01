@@ -48,8 +48,7 @@ behaves like a real lamp.
   carried on later, and the settings of a lamp can be saved and loaded as a preset.
 - **Views:** liquids, heat, vorticity, speed and blobs, at a chosen playback speed and in full
   screen. The blob view draws the blobs in grey and colours only the film between two touching ones, spot by
-  spot from blue (new) to yellow (about to break), and red where it has opened. A graph shows each
-  film magnified.
+  spot from blue (new) to yellow (about to break), and red where it has opened.
 
 ### Milestones
 

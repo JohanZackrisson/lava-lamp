@@ -45,13 +45,6 @@ describe('blob bookkeeping', () => {
     // what the blob view shows
     expect(t.films).toHaveLength(1);
     expect(t.films[0].colours).toEqual([0, 1]);
-    const { profile, x, y, angle } = t.films[0];   // an upright film between them, 90% drained where thinnest
-    expect(x).toBeCloseTo(17.5, 1);
-    expect(y).toBeCloseTo(19.5, 1);
-    expect(Math.abs(Math.sin(angle))).toBeCloseTo(1, 2);
-    expect(profile.length).toBeGreaterThan(3);
-    expect(Math.max(...profile)).toBeCloseTo(0.9, 6);
-    expect(Math.min(...profile)).toBeGreaterThan(0);
     expect(t.perColour).toEqual([1, 1, 0, 0]);
     t.update(C, warm, p, 0.1, 1);                     // 1 s of contact: it breaks, and opens within a round or two
     expect(t.openings).toHaveLength(1);

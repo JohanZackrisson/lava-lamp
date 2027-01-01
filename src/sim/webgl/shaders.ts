@@ -939,7 +939,7 @@ vec3 heatColour(float t){
   return clamp(c0+t*(c1+t*(c2+t*(c3+t*(c4+t*(c5+t*c6))))), 0.0, 1.0);
 }
 // the blob view: the wax and its outline, and the film's colours from fresh to about to break (the
-// same as filmColour in FilmGraph.vue)
+// same as .legend i.film in style.css)
 const vec3 BLOB = vec3(0.17,0.16,0.18), OUTLINE = vec3(0.45,0.46,0.50), OPEN = vec3(1.0,0.12,0.1);
 vec3 filmColour(float d){ return d < 0.5 ? mix(vec3(0.2,0.45,1.0), vec3(0.1,0.85,0.55), 2.0*d) : mix(vec3(0.1,0.85,0.55), vec3(1.0,0.9,0.15), 2.0*d-1.0); }
 void largestTwo(vec4 v, out int k1, out int k2){
@@ -1005,21 +1005,29 @@ void main(){
       // the colours within R cells, by distance: where the largest two are equal is the middle of the
       // film, drawn as a line as wide as the outline in the heat view
       float R = clamp(3.0*float(N.x)/128.0, 1.5, 3.0);
-      vec2 q = b/h - 0.5; ivec2 i0 = ivec2(floor(q)); vec4 s = vec4(0); vec3 film = vec3(0); float open = 0.0, total = 0.0;
+      vec2 q = b/h - 0.5; ivec2 i0 = ivec2(floor(q)); vec4 s = vec4(0); float film = 0.0, total = 0.0;
       for (int dy=-2; dy<=3; dy++) for (int dx=-2; dx<=3; dx++) {
         ivec2 k = i0 + ivec2(dx,dy); vec2 r = q - vec2(k);
         if (all(greaterThanEqual(k, ivec2(0))) && all(lessThan(k, N))) {
           float near = max(1.0 - dot(r,r)/(R*R), 0.0); vec2 m = texelFetch(tFilm,k,0).rg;
           total += near; s += near*vec4(texelFetch(tC0,k,0).r, texelFetch(tC1,k,0).r, texelFetch(tC2,k,0).r, texelFetch(tC3,k,0).r);
-          if (m.g >= 0.0) { film += near*vec3(m.g*m.g, 1.0, m.g); open += m.r <= now ? near : 0.0; }
+          if (m.g >= 0.0) film += near;
         }
       }
       int k1, k2; largestTwo(s, k1, k2);
       float mid = (s[min(k1,k2)] - s[max(k1,k2)])/max(s[k1]+s[k2], 1e-6), line = 1.0 - smoothstep(0.5, 1.6, abs(mid)/max(fwidth(mid), 1e-4));
-      if (film.y > 0.3*total && f > 0.4 && s[k2] > 0.2*s[k1]) {
-        col = mix(col, BLOB, smoothstep(0.3, 0.45, film.y/total)*(1.0 - smoothstep(0.3, 0.6, abs(mid))));   // the blobs up to the line: the film's own width is the grid's, not real
-        col = mix(col, mix(filmColour(film.x/max(film.z, 1e-6)), OPEN, open/film.y), line);   // mostly the thinnest cells across it
+      // the film here: of its cells straight across it, the most drained (that is where it breaks), and whether it has opened
+      vec2 across = vec2(dFdx(mid), dFdy(mid)); across /= max(length(across), 1e-12);
+      float drained = -1.0; bool opened = false;
+      for (int dy=-2; dy<=3; dy++) for (int dx=-2; dx<=3; dx++) {
+        ivec2 k = i0 + ivec2(dx,dy); vec2 r = q - vec2(k);
+        if (any(lessThan(k, ivec2(0))) || any(greaterThanEqual(k, N)) || abs(r.x*across.y - r.y*across.x) > 0.6 || abs(dot(r,across)) > 2.0) continue;
+        vec2 m = texelFetch(tFilm,k,0).rg;
+        if (m.g >= 0.0) { drained = max(drained, m.g); opened = opened || m.r <= now; }
       }
+      if (film > 0.3*total && f > 0.4 && s[k2] > 0.2*s[k1])
+        col = mix(col, BLOB, smoothstep(0.3, 0.45, film/total)*(1.0 - smoothstep(0.3, 0.6, abs(mid))));   // the blobs up to the line: the film's own width is the grid's, not real
+      if (drained >= 0.0 && s[k2] > 0.2*s[k1] && s[k1]+s[k2] > 0.3*total) col = mix(col, opened ? OPEN : filmColour(min(drained, 1.0)), line);
     }
   } else if (mode > 0) {
     ivec2 k = ivec2(floor(b/h + 0.5));
