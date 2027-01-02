@@ -10,7 +10,7 @@ export type Binding = [name: string, kind: BindingKind];
 export interface Kernel { bindings: Binding[]; src: string; tile?: number }
 
 export const WORKGROUP = 8;   // 8×8 invocations per workgroup
-/** Red-black sweeps in each leg of the V-cycle; built into the kernels. */
+/** Red-black sweeps in each leg of the V-cycle (preSmooth and postSmooth, which are equal); built into the kernels. */
 const SMOOTH_SWEEPS = DEFAULTS.preSmooth;
 
 // ======================================================================================
@@ -493,6 +493,38 @@ fn loadCell(c: vec2i) -> vec4f { return Rin[c.x + c.y * grid.nx]; }`, `
   if (mine) { let r = Rin[o]; if (smallBody(r.xy) || smallBody(r.zw)) { atomicOr(&kinds, 1u); } }`,
 'kind == 1u', 'Rin[o]');
 
+// the same a round per dispatch over the whole grid (see WebGPUSim.tiled)
+KERNELS.bodiesInitGrid = {
+  bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Rout', 'write4']],
+  src: BODIES + onGrid(`
+  if (c.x >= nx || c.y >= ny) { return; }
+  let o = c.x + c.y * nx;
+  let f = Fs[o];
+  let wall = c.y == 0 || (params.wall.x < 0.5 && (c.x == 0 || c.x == nx - 1 || c.y == ny - 1));
+  let r = select(vec2f(packR(vec2f(f32(c.x), f32(c.x))), packR(vec2f(f32(c.y), f32(c.y)))), vec2f(LARGE), wall);
+  Rout[o] = vec4f(select(vec2f(-1.0), r, f > 0.01), select(vec2f(-1.0), r, f < 0.99));`),
+};
+KERNELS.bodiesStepGrid = {
+  bindings: [['grid', 'grid'], ['Rin', 'read4'], ['Rout', 'write4']],
+  src: BODIES + `
+fn grow(a: vec2f, b: vec2f) -> vec2f {
+  var x = unpackR(a.x); var y = unpackR(a.y); let u = unpackR(b.x); let v = unpackR(b.y);
+  x = vec2f(min(x.x, u.x), max(x.y, u.y)); y = vec2f(min(y.x, v.x), max(y.y, v.y));
+  return select(vec2f(packR(x), packR(y)), vec2f(LARGE), x.y - x.x >= f32(${SMALL_BODY}) || y.y - y.x >= f32(${SMALL_BODY}));
+}
+` + onGrid(`
+  if (c.x >= nx || c.y >= ny) { return; }
+  var r = Rin[c.x + c.y * nx];
+  for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
+    let q = c + vec2i(dx, dy);
+    if (any(q < vec2i(0)) || q.x >= nx || q.y >= ny) { continue; }
+    let n = Rin[q.x + q.y * nx];
+    if (r.x >= 0.0 && n.x >= 0.0) { let g = grow(r.xy, n.xy); r = vec4f(g, r.zw); }
+    if (r.z >= 0.0 && n.z >= 0.0) { let g = grow(r.zw, n.zw); r = vec4f(r.xy, g); }
+  } }
+  Rout[c.x + c.y * nx] = r;`),
+};
+
 KERNELS.curvature = {
   bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Ft', 'read'], ['Rs', 'read4'], ['Kout', 'write4']],
   src: CELL_AT + PLIC + BODIES + `
@@ -974,6 +1006,28 @@ fn correction(c: vec2i) -> f32 {
   let I = c / 2; let s = vec2i(select(1, -1, (c.x & 1) == 0), select(1, -1, (c.y & 1) == 0));
   return 0.5625 * E(I) + 0.1875 * (E(I + vec2i(s.x, 0)) + E(I + vec2i(0, s.y))) + 0.0625 * E(I + s);
 }`, 'Phi[o] + correction(c)', '');
+// the same in separate dispatches over the whole grid, with KERNELS.smooth (see WebGPUSim.tiled)
+// residual of the fine level averaged onto the coarse one: dispatched over coarse cells with the fine level's uniforms
+KERNELS.restrictResidual = {
+  bindings: [['lvl', 'level'], ['Phi', 'read'], ['Rhs', 'read'], ['Bx', 'read'], ['By', 'read'], ['RhsCoarse', 'write']],
+  src: STENCIL + `
+fn residual(c: vec2i) -> f32 { let sd = stencil(c); return Rhs[c.x + c.y * lvl.nx] - (sd.x - sd.y * Phi[c.x + c.y * lvl.nx]) / (lvl.h * lvl.h); }
+` + onLevel(`
+  let wc = lvl.coarseNx; let hc = lvl.coarseNy;
+  if (c.x >= wc || c.y >= hc) { return; }
+  let f = c * 2;
+  RhsCoarse[c.x + c.y * wc] = 0.25 * (residual(f) + residual(f + vec2i(1, 0)) + residual(f + vec2i(0, 1)) + residual(f + vec2i(1, 1)));`),
+};
+KERNELS.prolong = {
+  bindings: [['lvl', 'level'], ['Phi', 'write'], ['Coarse', 'read']],
+  src: `
+fn E(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(lvl.coarseNx - 1, lvl.coarseNy - 1)); return Coarse[q.x + q.y * lvl.coarseNx]; }
+` + onLevel(`
+  if (c.x >= w || c.y >= hh) { return; }
+  let I = c / 2; let s = vec2i(select(1, -1, (c.x & 1) == 0), select(1, -1, (c.y & 1) == 0));
+  let e = 0.5625 * E(I) + 0.1875 * (E(I + vec2i(s.x, 0)) + E(I + vec2i(0, s.y))) + 0.0625 * E(I + s);
+  Phi[c.x + c.y * w] += e;`),
+};
 // The whole coarsest level in one workgroup: red-black SOR on φ held in shared memory, enough
 // iterations to cut the error about a hundredfold, then the mean removed (pure Neumann problem).
 // Dispatched as a single workgroup.
