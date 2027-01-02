@@ -1,14 +1,17 @@
 // WGSL compute kernels of the WebGPU solver, plus the drawing shader. Each kernel lists its
 // bindings as [name, kind]; the solver creates bind groups from the same lists by name.
 
-import { SMALL_SOLVE_CELLS, SMALL_BODY, SMALL_FIT, SMALL_FIT_SIGMA } from '../physics';
+import { SMALL_SOLVE_CELLS, SMALL_BODY, SMALL_FIT, SMALL_FIT_SIGMA, DEFAULTS } from '../physics';
 
 type Axis = 'x' | 'y';
 export type BindingKind = 'grid' | 'params' | 'level' | 'reduce' | 'variant' | 'read' | 'write' | 'read4' | 'write4';
 export type Binding = [name: string, kind: BindingKind];
-export interface Kernel { bindings: Binding[]; src: string }
+/** tile: cells per workgroup along each axis (WORKGROUP if not set). */
+export interface Kernel { bindings: Binding[]; src: string; tile?: number }
 
 export const WORKGROUP = 8;   // 8×8 invocations per workgroup
+/** Red-black sweeps in each leg of the V-cycle; built into the kernels. */
+const SMOOTH_SWEEPS = DEFAULTS.preSmooth;
 
 // ======================================================================================
 // WGSL kernels
@@ -382,37 +385,91 @@ const LARGE = 4095.0;
 fn unpackR(v: f32) -> vec2f { let lo = floor(v / 4096.0); return vec2f(lo, v - lo * 4096.0); }
 fn packR(r: vec2f) -> f32 { return r.x * 4096.0 + r.y; }
 fn smallBody(r: vec2f) -> bool { return r.x >= 0.0 && r.x != LARGE; }
+// the cells of a small body (its ranges), and m cells around it, that lie within R of c: lowest and highest (x, y)
+fn bodyBox(body: vec2f, c: vec2i, R: i32, m: i32) -> vec4i {
+  let x = vec2i(unpackR(body.x)); let y = vec2i(unpackR(body.y));
+  return vec4i(max(c - R, vec2i(x.x, y.x) - m), min(c + R, vec2i(x.y, y.y) + m));
+}
 `;
-KERNELS.bodiesInit = {
-  bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Rout', 'write4']],
-  src: BODIES + onGrid(`
-  if (c.x >= nx || c.y >= ny) { return; }
-  let o = c.x + c.y * nx;
-  let f = Fs[o];
-  let wall = c.y == 0 || (params.wall.x < 0.5 && (c.x == 0 || c.x == nx - 1 || c.y == ny - 1));
-  let r = select(vec2f(packR(vec2f(f32(c.x), f32(c.x))), packR(vec2f(f32(c.y), f32(c.y)))), vec2f(LARGE), wall);
-  Rout[o] = vec4f(select(vec2f(-1.0), r, f > 0.01), select(vec2f(-1.0), r, f < 0.99));`),
-};
-KERNELS.bodiesStep = {
-  bindings: [['grid', 'grid'], ['Rin', 'read4'], ['Rout', 'write4']],
+// SMALL_BODY rounds of growing every cell's ranges over its 3×3 neighbours, half of them in each of
+// two dispatches. A workgroup copies its 8×8 cells and BODY_ROUNDS more on every side into shared
+// memory and does the rounds there, in a region that shrinks by a cell a round, so the result is the
+// one that whole-grid rounds give, without the cost of a dispatch for each. Away from small bodies
+// nothing is left to grow: those tiles are written at once.
+const BODY_ROUNDS = SMALL_BODY / 2, BODY_WINDOW = WORKGROUP + 2 * BODY_ROUNDS;
+const bodiesKernel = (bindings: Binding[], load: string, settled: string, write: string): Kernel => ({
+  bindings,
   src: BODIES + `
+const R = ${BODY_ROUNDS}; const W = ${BODY_WINDOW};
+var<workgroup> a: array<vec4f, ${BODY_WINDOW ** 2}>;
+var<workgroup> b: array<vec4f, ${BODY_WINDOW ** 2}>;
+var<workgroup> kinds: atomic<u32>;
+var<workgroup> seen: u32;
 fn grow(a: vec2f, b: vec2f) -> vec2f {
   var x = unpackR(a.x); var y = unpackR(a.y); let u = unpackR(b.x); let v = unpackR(b.y);
   x = vec2f(min(x.x, u.x), max(x.y, u.y)); y = vec2f(min(y.x, v.x), max(y.y, v.y));
   return select(vec2f(packR(x), packR(y)), vec2f(LARGE), x.y - x.x >= f32(${SMALL_BODY}) || y.y - y.x >= f32(${SMALL_BODY}));
 }
-` + onGrid(`
-  if (c.x >= nx || c.y >= ny) { return; }
-  var r = Rin[c.x + c.y * nx];
+fn grown(k: i32, odd: bool) -> vec4f {
+  var r = select(a[k], b[k], odd);
   for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
-    let q = c + vec2i(dx, dy);
-    if (any(q < vec2i(0)) || q.x >= nx || q.y >= ny) { continue; }
-    let n = Rin[q.x + q.y * nx];
+    let m = k + dx + dy * W;
+    let n = select(a[m], b[m], odd);   // cells outside the grid are of neither kind (-1)
     if (r.x >= 0.0 && n.x >= 0.0) { let g = grow(r.xy, n.xy); r = vec4f(g, r.zw); }
     if (r.z >= 0.0 && n.z >= 0.0) { let g = grow(r.zw, n.zw); r = vec4f(r.xy, g); }
   } }
-  Rout[c.x + c.y * nx] = r;`),
-};
+  return r;
+}
+${load}
+@compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
+fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) li: u32) {
+  let org = vec2i(wg.xy) * ${WORKGROUP} - R;
+  for (var k = i32(li); k < W * W; k += ${WORKGROUP ** 2}) {
+    let c = org + vec2i(k % W, k / W);
+    if (any(c < vec2i(0)) || c.x >= grid.nx || c.y >= grid.ny) { a[k] = vec4f(-1.0); atomicOr(&kinds, 4u); continue; }
+    a[k] = loadCell(c);
+  }
+  workgroupBarrier();
+  if (li == 0u) { seen = atomicLoad(&kinds); }
+  let kind = workgroupUniformLoad(&seen);
+  let at = vec2i(lid.xy) + R; let here = at.x + at.y * W;
+  var r = a[here];
+  if (${settled}) {
+    for (var s = 0; s < R; s++) {
+      for (var k = i32(li); k < W * W; k += ${WORKGROUP ** 2}) {
+        let x = k % W; let y = k / W;
+        if (min(x, y) <= s || max(x, y) >= W - 1 - s) { continue; }
+        let g = grown(k, (s & 1) == 1);
+        if ((s & 1) == 1) { a[k] = g; } else { b[k] = g; }
+      }
+      workgroupBarrier();
+    }
+    r = ${BODY_ROUNDS % 2 ? 'b' : 'a'}[here];
+  }
+  let c = org + at;
+  if (c.x >= grid.nx || c.y >= grid.ny) { return; }
+  ${write}
+}`,
+});
+// the first half, from the wax. In a tile of nothing but wax or nothing but liquid, and away from the
+// walls, every range is SMALL_BODY wide after these rounds: LARGE
+KERNELS.bodiesInit = bodiesKernel([['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Rout', 'write4']], `
+fn loadCell(c: vec2i) -> vec4f {
+  let f = Fs[c.x + c.y * grid.nx];
+  atomicOr(&kinds, select(0u, 1u, f > 0.01) | select(0u, 2u, f < 0.99));
+  let wall = c.y == 0 || (params.wall.x < 0.5 && (c.x == 0 || c.x == grid.nx - 1 || c.y == grid.ny - 1));
+  let r = select(vec2f(packR(vec2f(f32(c.x), f32(c.x))), packR(vec2f(f32(c.y), f32(c.y)))), vec2f(LARGE), wall);
+  return vec4f(select(vec2f(-1.0), r, f > 0.01), select(vec2f(-1.0), r, f < 0.99));
+}`, 'kind > 2u', `
+  if (kind <= 2u) { r = select(r, vec4f(LARGE), r >= vec4f(0.0)); }
+  Rout[c.x + c.y * grid.nx] = r;`);
+// the other half, from the first
+KERNELS.bodiesStep = bodiesKernel([['grid', 'grid'], ['Rin', 'read4'], ['Rout', 'write4']], `
+fn loadCell(c: vec2i) -> vec4f {
+  let r = Rin[c.x + c.y * grid.nx];
+  if (smallBody(r.xy) || smallBody(r.zw)) { atomicOr(&kinds, 8u); }
+  return r;
+}`, '(kind & 8u) != 0u', 'Rout[c.x + c.y * grid.nx] = r;');
 
 KERNELS.curvature = {
   bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Ft', 'read'], ['Rs', 'read4'], ['Kout', 'write4']],
@@ -471,11 +528,11 @@ fn idxR(c: vec2i) -> i32 { let q = clamp(c, vec2i(0), vec2i(grid.nx - 1, grid.ny
 fn fittedCurvature(c: vec2i, m: vec2f, h: f32, body: vec2f, wax: bool) -> f32 {
   var S1 = 0.0; var Sx = 0.0; var Sy = 0.0; var Sxx = 0.0; var Sxy = 0.0; var Syy = 0.0; var Sz = 0.0; var Sxz = 0.0; var Syz = 0.0;
   var n = 0;
-  // the reach comes through a value the compiler cannot fold, so it keeps these loops as loops (unrolled,
-  // they made the shader so large that SwiftShader took minutes over it)
-  let R = select(${SMALL_FIT}, 0, grid.nx < 0);
-  for (var dy = -R; dy <= R; dy++) { for (var dx = -R; dx <= R; dx++) {
-    let q = c + vec2i(dx, dy);
+  // (only over the body's own cells; fixed bounds would also be unrolled, which made the shader so large
+  // that SwiftShader took minutes over it)
+  let R = ${SMALL_FIT}; let box = bodyBox(body, c, R, 0);
+  for (var qy = box.y; qy <= box.w; qy++) { for (var qx = box.x; qx <= box.z; qx++) {
+    let q = vec2i(qx, qy);
     let bq = Rs[idxR(q)];
     if (any(select(bq.zw, bq.xy, wax) != body)) { continue; }   // only this body's own interface
     var sg = segment(q, c);
@@ -523,9 +580,9 @@ fn fittedCurvature(c: vec2i, m: vec2f, h: f32, body: vec2f, wax: bool) -> f32 {
   if (wax || pocket) {
     let id = select(body.zw, body.xy, wax);
     var A = 0.0;
-    for (var dy = -S + 1; dy < S; dy++) { for (var dx = -S + 1; dx < S; dx++) {
-      let q = c + vec2i(dx, dy);
-      if (any(q < vec2i(0)) || q.x >= nx || q.y >= ny) { continue; }
+    let box = bodyBox(id, c, S - 1, 0);
+    for (var qy = box.y; qy <= box.w; qy++) { for (var qx = box.x; qx <= box.z; qx++) {
+      let q = vec2i(qx, qy);
       let bq = Rs[q.x + q.y * nx];
       let f = clamp(Fs[q.x + q.y * nx], 0.0, 1.0);
       if (all(select(bq.zw, bq.xy, wax) == id)) { A += select(1.0 - f, f, wax); }
@@ -580,9 +637,9 @@ fn gradF(q: vec2i) -> vec2f { return 0.5 * vec2f(cellAt(q + vec2i(1, 0)) - cellA
   var k = Kin[o];
   if (k.w > 0.0) {
     var r = vec2f(0.0); var mxx = 0.0; var mxy = 0.0; var myy = 0.0;
-    let S = select(${SMALL_BODY}, 0, nx < 0);   // not folded, so not unrolled (see fittedCurvature)
-    for (var dy = -S; dy <= S; dy++) { for (var dx = -S; dx <= S; dx++) {
-      let q = c + vec2i(dx, dy);
+    let box = bodyBox(k.yz - 1.0, c, ${SMALL_BODY}, 1);   // the curvature is set one cell around the body too
+    for (var qy = box.y; qy <= box.w; qy++) { for (var qx = box.x; qx <= box.z; qx++) {
+      let q = vec2i(qx, qy);
       if (any(q < vec2i(0)) || q.x >= nx || q.y >= ny) { continue; }
       let kk = Kin[q.x + q.y * nx];
       if (kk.w != k.w || any(kk.yz != k.yz)) { continue; }   // this body only
@@ -832,27 +889,69 @@ KERNELS.smooth = {
   let s = select(sd.x, 0.0, variant.zeroGuess == 1);
   Phi[o] = (s - hl * hl * Rhs[o]) / sd.y;`),
 };
-// residual of the fine level averaged onto the coarse one: dispatched over coarse cells with the fine level's uniforms
-KERNELS.restrictResidual = {
-  bindings: [['lvl', 'level'], ['Phi', 'read'], ['Rhs', 'read'], ['Bx', 'read'], ['By', 'read'], ['RhsCoarse', 'write']],
-  src: STENCIL + `
-fn residual(c: vec2i) -> f32 { let sd = stencil(c); return Rhs[c.x + c.y * lvl.nx] - (sd.x - sd.y * Phi[c.x + c.y * lvl.nx]) / (lvl.h * lvl.h); }
-` + onLevel(`
-  let wc = lvl.coarseNx; let hc = lvl.coarseNy;
-  if (c.x >= wc || c.y >= hc) { return; }
-  let f = c * 2;
-  RhsCoarse[c.x + c.y * wc] = 0.25 * (residual(f) + residual(f + vec2i(1, 0)) + residual(f + vec2i(0, 1)) + residual(f + vec2i(1, 1)));`),
-};
-KERNELS.prolong = {
-  bindings: [['lvl', 'level'], ['Phi', 'write'], ['Coarse', 'read']],
+// The two legs of a V-cycle, one dispatch per level each: smoothDown smooths and averages the residual
+// onto the coarse level, smoothUp adds the coarse level's correction and smooths. Each workgroup copies
+// its 16×16 cells and MG_HALO more on every side into shared memory and does all SMOOTH_SWEEPS red-black
+// sweeps there, in a region that shrinks by a cell per half sweep. The arithmetic and the result are
+// those of sweeps over the whole grid; those took a dispatch per half sweep, which on small levels cost
+// far more than the work in them. φ is read from Phi and written to PhiOut, as neighbours read it too.
+const MG_TILE = 16, MG_HALO = 2 * SMOOTH_SWEEPS + 1, MG_WINDOW = MG_TILE + 2 * MG_HALO;
+const tiledSmoother = (bindings: Binding[], functions: string, load: string, finish: string): Kernel => ({
+  tile: MG_TILE,
+  bindings: [['lvl', 'level'], ...bindings, ['Rhs', 'read'], ['Bx', 'read'], ['By', 'read'], ['PhiOut', 'write']],
   src: `
+const W = ${MG_WINDOW}; const CELLS = ${MG_WINDOW ** 2}; const THREADS = ${MG_TILE ** 2};
+var<workgroup> x: array<f32, CELLS>;
+var<workgroup> d: array<f32, CELLS>;    // h²·right-hand side
+var<workgroup> bw: array<f32, CELLS>;   // β on the left and the lower face of each cell
+var<workgroup> bs: array<f32, CELLS>;
+fn inside(c: vec2i) -> bool { return all(c >= vec2i(0)) && c.x < lvl.nx && c.y < lvl.ny; }
+// (weighted sum of the neighbours, sum of the weights); β is 0 on the walls, so nothing outside counts
+fn stencil(k: i32) -> vec2f {
+  let w = bw[k]; let e = bw[k + 1]; let s = bs[k]; let n = bs[k + W];
+  return vec2f(w * x[k - 1] + e * x[k + 1] + s * x[k - W] + n * x[k + W], w + e + s + n);
+}
+${functions}
+@compute @workgroup_size(${MG_TILE}, ${MG_TILE})
+fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) li: u32) {
+  let org = vec2i(wg.xy) * ${MG_TILE} - ${MG_HALO}; let w = lvl.nx; let h2 = lvl.h * lvl.h;
+  for (var k = i32(li); k < CELLS; k += THREADS) {
+    let c = org + vec2i(k % W, k / W); let o = c.x + c.y * w;
+    let row = c.y >= 0 && c.y < lvl.ny; let column = c.x >= 0 && c.x < w;
+    bw[k] = 0.0; bs[k] = 0.0; x[k] = 0.0; d[k] = 0.0;
+    if (row && c.x >= 0 && c.x <= w) { bw[k] = Bx[o + c.y]; }
+    if (column && c.y >= 0 && c.y <= lvl.ny) { bs[k] = By[o]; }
+    if (row && column) { d[k] = h2 * Rhs[o]; x[k] = ${load}; }
+  }
+  workgroupBarrier();
+  for (var s = 0; s < ${2 * SMOOTH_SWEEPS}; s++) {
+    for (var k = i32(li); k < CELLS; k += THREADS) {
+      let p = vec2i(k % W, k / W); let c = org + p;
+      if (((c.x + c.y) & 1) != (s & 1) || min(p.x, p.y) <= s || max(p.x, p.y) >= W - 1 - s || !inside(c)) { continue; }
+      let sd = stencil(k);
+      x[k] = (sd.x - d[k]) / sd.y;
+    }
+    workgroupBarrier();
+  }
+  let p = vec2i(lid.xy) + ${MG_HALO}; let c = org + p; let k = p.x + p.y * W;
+  if (!inside(c)) { return; }
+  PhiOut[c.x + c.y * w] = x[k];
+  ${finish}
+}`,
+});
+// variant.zeroGuess = 1: φ starts at 0
+KERNELS.smoothDown = tiledSmoother([['variant', 'variant'], ['Phi', 'read'], ['RhsCoarse', 'write']], `
+fn residual(k: i32) -> f32 { let sd = stencil(k); return (d[k] - (sd.x - sd.y * x[k])) / (lvl.h * lvl.h); }`,
+'select(Phi[o], 0.0, variant.zeroGuess == 1)', `
+  if (((c.x | c.y) & 1) != 0) { return; }
+  let cc = c / 2;   // levels with a coarser one are even
+  RhsCoarse[cc.x + cc.y * lvl.coarseNx] = 0.25 * (residual(k) + residual(k + 1) + residual(k + W) + residual(k + W + 1));`);
+KERNELS.smoothUp = tiledSmoother([['Phi', 'read'], ['Coarse', 'read']], `
 fn E(c: vec2i) -> f32 { let q = clamp(c, vec2i(0), vec2i(lvl.coarseNx - 1, lvl.coarseNy - 1)); return Coarse[q.x + q.y * lvl.coarseNx]; }
-` + onLevel(`
-  if (c.x >= w || c.y >= hh) { return; }
+fn correction(c: vec2i) -> f32 {
   let I = c / 2; let s = vec2i(select(1, -1, (c.x & 1) == 0), select(1, -1, (c.y & 1) == 0));
-  let e = 0.5625 * E(I) + 0.1875 * (E(I + vec2i(s.x, 0)) + E(I + vec2i(0, s.y))) + 0.0625 * E(I + s);
-  Phi[c.x + c.y * w] += e;`),
-};
+  return 0.5625 * E(I) + 0.1875 * (E(I + vec2i(s.x, 0)) + E(I + vec2i(0, s.y))) + 0.0625 * E(I + s);
+}`, 'Phi[o] + correction(c)', '');
 // The whole coarsest level in one workgroup: red-black SOR on φ held in shared memory, enough
 // iterations to cut the error about a hundredfold, then the mean removed (pure Neumann problem).
 // Dispatched as a single workgroup.

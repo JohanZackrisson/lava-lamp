@@ -216,7 +216,7 @@ export const DEFAULTS: SimParams = {
   capf: 1.41,                  // factor on the capillary time-step limit (1.41: Basilisk's limit)
   mgCyclesStage1: 1,           // multigrid V-cycles in the first Runge–Kutta stage
   mgCyclesStage2: 2,           // ... and in the second (final) one
-  preSmooth: 2, postSmooth: 2, // red-black Gauss–Seidel sweeps before / after coarse correction
+  preSmooth: 2, postSmooth: 2, // red-black Gauss–Seidel sweeps before / after coarse correction (WebGPU: always these, built into its kernels)
   coarseSweeps: 12,            // only used if the coarsest level is too big for the direct solve
   coarseCells: 576,            // WebGPU: size of the coarsest level, solved in one workgroup
 

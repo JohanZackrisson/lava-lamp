@@ -2,11 +2,11 @@
 // and the floating-point arithmetic are identical; what differs is the plumbing:
 //   - fields are storage buffers, every kernel is a compute dispatch,
 //   - a whole time step is recorded into a single compute pass and submitted once,
-//   - red-black smoothing works in place (no ping-pong copies),
+//   - the multigrid smooths and the bodies grow in workgroup tiles, several rounds to a dispatch,
 //   - all bind groups are built once per reset, so a step only records dispatches.
 
 import {
-  DEFAULTS, SMALL_SOLVE_CELLS, SMALL_BODY, gridLayout, multigridLevels, sorOmega, reductionChain,
+  DEFAULTS, SMALL_SOLVE_CELLS, gridLayout, multigridLevels, sorOmega, reductionChain,
   stableTimeStep, advanceBy, bodyForcing, initialVolumeFraction, lampPeakFlux, initialTemperature, referenceDensity, thermalProperties, coolZoneLoss, heatZoneFraction,
   type SimParams, type LevelSize,
 } from '../physics';
@@ -16,7 +16,8 @@ import { BLOB_COLOURS, BlobTracker, totalWax, type BlobCounts } from '../blobs';
 import { InclusionRemover } from '../inclusions';
 
 interface Level extends LevelSize {
-  phi: GPUBuffer; rhs: GPUBuffer; bx: GPUBuffer; by: GPUBuffer;
+  /** the solution: after the way down a V-cycle, and after the way up (the coarsest level has phi only) */
+  phi: GPUBuffer; phiUp: GPUBuffer; rhs: GPUBuffer; bx: GPUBuffer; by: GPUBuffer;
   uniform: GPUBuffer;
 }
 interface ReductionStage { w: number; h: number; buf: GPUBuffer; uniform: GPUBuffer | null }
@@ -30,14 +31,15 @@ interface BindGroups {
   heatPhase: Record<'first' | 'second', Record<'x' | 'y', Bound>>;
   /** [0]: after heatAdvect (no D), [1]: after heatPhase */
   heatDiffuse: Bound[]; copyT: Bound;
-  /** the bodies (bodiesInit, then SMALL_BODY rounds of bodiesStep between R[0] and R[1]) */
-  bodiesInit: Bound; bodiesStep: Bound[];
+  /** the bodies: bodiesInit into R[0], then bodiesStep into R[1] */
+  bodiesInit: Bound; bodiesStep: Bound;
   curvature: Bound; curvatureFill: Bound;
   beta: Bound; coarsenBeta: Bound[];
   momentum: Bound[][];
   divergence: Bound;
   correct: Bound[];
-  levels: { redZero: Bound; red: Bound; black: Bound; restrict?: Bound; prolong?: Bound; directSolve?: Bound }[];
+  /** down: [0] from φ = 0, [1] from the last cycle's φ; the coarsest level has the solves instead */
+  levels: { down?: Bound[]; up?: Bound; redZero?: Bound; red?: Bound; black?: Bound; directSolve?: Bound }[];
   copyF: Bound;
   /** blobs: per colour its sweeps, copy back, curvature and tension (first colour / later ones) */
   colours: { sweep: Record<'first' | 'second', Record<'x' | 'y', Bound>>; copy: Bound; bodiesInit: Bound; curvature: Bound; curvatureFill: Bound; tension: Bound[] }[];
@@ -88,7 +90,7 @@ export class WebGPUSim implements Solver {
   V: GPUBuffer[] = [];
   P!: GPUBuffer;
   K!: GPUBuffer; Kraw!: GPUBuffer;
-  /** the bodies, for the small-body curvature (ping-pong) */
+  /** the bodies, for the small-body curvature (half done, done) */
   R: GPUBuffer[] = [];
   /** blobs: the wax's colours C[k] ([0] current, [1], [2] after the sweeps), and their summed tension on the faces */
   C: GPUBuffer[][] = [];
@@ -203,7 +205,7 @@ export class WebGPUSim implements Solver {
     this.levels = sizes.map((L, l) => {
       const C = sizes[l + 1] ?? L;
       return {
-        ...L, phi: B(L.w * L.h), rhs: B(L.w * L.h), bx: B((L.w + 1) * L.h), by: B(L.w * (L.h + 1)),
+        ...L, phi: B(L.w * L.h), phiUp: B(L.w * L.h), rhs: B(L.w * L.h), bx: B((L.w + 1) * L.h), by: B(L.w * (L.h + 1)),
         uniform: this.uniform([L.w, L.h, C.w, C.h, f(L.hl), f(0), f(sorOmega(L.w, L.h)), f(0)]),
       };
     });
@@ -269,6 +271,9 @@ export class WebGPUSim implements Solver {
     return { kernel, group: this.dev.createBindGroup({ layout: this.pipelines[kernel].getBindGroupLayout(0), entries }) };
   }
 
+  /** Where a V-cycle leaves level l's solution. */
+  private solution(l: number): GPUBuffer { return l < this.levels.length - 1 ? this.levels[l].phiUp : this.levels[l].phi; }
+
   /** Every dispatch of a step with its buffers, built once per reset. */
   private buildBindGroups(): void {
     const grid = this.gridUniform, params = this.paramsUniform, F = this.F, U = this.U, V = this.V;
@@ -307,8 +312,8 @@ export class WebGPUSim implements Solver {
       heatStats: this.bind('heatStats', { grid, params, Ts: T[0], Fs: F[0], Out: H[0].buf }),
       heatReduce: H.slice(1).map((S, i) => this.bind('reduce', { red: S.uniform!, In: H[i].buf, Out: S.buf })),
       bodiesInit: this.bind('bodiesInit', { grid, params, Fs: Fnew, Rout: this.R[0] }),
-      bodiesStep: [this.bind('bodiesStep', { grid, Rin: this.R[0], Rout: this.R[1] }), this.bind('bodiesStep', { grid, Rin: this.R[1], Rout: this.R[0] })],
-      curvature: this.bind('curvature', { grid, params, Fs: Fnew, Ft: Fnew, Rs: this.R[SMALL_BODY % 2], Kout: this.Kraw }),
+      bodiesStep: this.bind('bodiesStep', { grid, Rin: this.R[0], Rout: this.R[1] }),
+      curvature: this.bind('curvature', { grid, params, Fs: Fnew, Ft: Fnew, Rs: this.R[1], Kout: this.Kraw }),
       curvatureFill: this.bind('curvatureFill', { grid, Kin: this.Kraw, Fs: Fnew, Kout: this.K }),
       beta: this.bind('beta', { grid, params, Fs: Fnew, Ts: this.T[1], BetaX: L0.bx, BetaY: L0.by }),
       coarsenBeta: this.levels.slice(1).map((L, i) =>
@@ -317,17 +322,17 @@ export class WebGPUSim implements Solver {
       divergence: this.bind('divergence', { grid, U: U[1], V: V[1], Rhs: L0.rhs }),
       // stage 1 projects into U[2], stage 2 into U[0]
       correct: [[U[2], V[2]], [U[0], V[0]]].map(([Uout, Vout], k) => this.bind('correct', {
-        grid, params, variant: this.variants.stage[k], U: U[1], V: V[1], Phi: L0.phi, Bx: L0.bx, By: L0.by, Uout, Vout, P: this.P })),
+        grid, params, variant: this.variants.stage[k], U: U[1], V: V[1], Phi: this.solution(0), Bx: L0.bx, By: L0.by, Uout, Vout, P: this.P })),
       levels: this.levels.map((L, l) => {
-        const C = this.levels[l + 1], lvl = L.uniform;
-        const smooth = (v: GPUBuffer) => this.bind('smooth', { lvl, variant: v, Phi: L.phi, Rhs: L.rhs, Bx: L.bx, By: L.by });
-        return {
-          redZero: smooth(this.variants.redZero), red: smooth(this.variants.red), black: smooth(this.variants.black),
-          restrict: C && this.bind('restrictResidual', { lvl, Phi: L.phi, Rhs: L.rhs, Bx: L.bx, By: L.by, RhsCoarse: C.rhs }),
-          prolong: C && this.bind('prolong', { lvl, Phi: L.phi, Coarse: C.phi }),
-          directSolve: !C && L.w * L.h <= SMALL_SOLVE_CELLS
-            ? this.bind('smallSolve', { lvl, Phi: L.phi, Rhs: L.rhs, Bx: L.bx, By: L.by }) : undefined,
+        const C = this.levels[l + 1], lvl = L.uniform, system = { lvl, Rhs: L.rhs, Bx: L.bx, By: L.by };
+        if (C) return {
+          down: [this.variants.redZero, this.variants.red].map(variant =>
+            this.bind('smoothDown', { ...system, variant, Phi: L.phiUp, PhiOut: L.phi, RhsCoarse: C.rhs })),
+          up: this.bind('smoothUp', { ...system, Phi: L.phi, Coarse: this.solution(l + 1), PhiOut: L.phiUp }),
         };
+        if (L.w * L.h <= SMALL_SOLVE_CELLS) return { directSolve: this.bind('smallSolve', { ...system, Phi: L.phi }) };
+        const smooth = (variant: GPUBuffer) => this.bind('smooth', { ...system, variant, Phi: L.phi });
+        return { redZero: smooth(this.variants.redZero), red: smooth(this.variants.red), black: smooth(this.variants.black) };
       }),
       copyF: this.bind('copy', { grid, Src: F[2], Dst: F[0] }),
       colours: this.C.map(Ck => {
@@ -337,7 +342,7 @@ export class WebGPUSim implements Solver {
           sweep: { first: { x: cs('x', Ck[0], Ck[1]), y: cs('y', Ck[0], Ck[1]) }, second: { x: cs('x', Ck[1], Ck[2]), y: cs('y', Ck[1], Ck[2]) } },
           copy: this.bind('copy', { grid, Src: Ck[2], Dst: Ck[0] }),
           bodiesInit: this.bind('bodiesInit', { grid, params, Fs: Ck[2], Rout: this.R[0] }),
-          curvature: this.bind('curvature', { grid, params, Fs: Ck[2], Ft: F[2], Rs: this.R[SMALL_BODY % 2], Kout: this.Kraw }),
+          curvature: this.bind('curvature', { grid, params, Fs: Ck[2], Ft: F[2], Rs: this.R[1], Kout: this.Kraw }),
           curvatureFill: this.bind('curvatureFill', { grid, Kin: this.Kraw, Fs: Ck[2], Kout: this.K }),
           tension: [this.variants.redZero, this.variants.red].map(variant =>
             this.bind('tension', { grid, params, variant, Cs: Ck[2], Ks: this.K, Ts: this.T[1], Film: this.film, Ten: this.Ten })),
@@ -362,7 +367,8 @@ export class WebGPUSim implements Solver {
   private dispatch(pass: GPUComputePassEncoder, { kernel, group }: Bound, w: number, h: number): void {
     pass.setPipeline(this.pipelines[kernel]);
     pass.setBindGroup(0, group);
-    pass.dispatchWorkgroups(Math.ceil(w / WORKGROUP), Math.ceil(h / WORKGROUP));
+    const tile = KERNELS[kernel].tile ?? WORKGROUP;
+    pass.dispatchWorkgroups(Math.ceil(w / tile), Math.ceil(h / tile));
     this.dispatchCount++;
   }
 
@@ -459,10 +465,10 @@ export class WebGPUSim implements Solver {
     this.dispatch(pass, this.bg.sumColours, nx, ny);
   }
 
-  /** The bodies of one wax field into R[SMALL_BODY % 2], for the small-body curvature. */
+  /** The bodies of one wax field into R[1], for the small-body curvature. */
   private encodeBodies(pass: GPUComputePassEncoder, init: Bound): void {
     this.dispatch(pass, init, this.nx, this.ny);
-    for (let s = 0; s < SMALL_BODY; s++) this.dispatch(pass, this.bg.bodiesStep[s % 2], this.nx, this.ny);
+    this.dispatch(pass, this.bg.bodiesStep, this.nx, this.ny);
   }
 
   /** blobs: curvature of each colour in use and the sum of their tensions on the faces, into Ten */
@@ -483,6 +489,14 @@ export class WebGPUSim implements Solver {
       this.dispatch(pass, bg.openTension, nx + 1, ny + 1);
     }
     if (this.blobs.filmLive && !first && (this.p.filmSuction ?? 1) > 0) this.dispatch(pass, this.bg.filmStress, nx + 1, ny + 1);
+  }
+
+  /** The curvature of the wax, or with blobs the tension of its colours. */
+  private encodeTension(pass: GPUComputePassEncoder): void {
+    const { nx, ny, bg } = this;
+    if (this.blobsOn) { this.encodeColourTension(pass); return; }
+    this.encodeBodies(pass, bg.bodiesInit);
+    this.dispatch(pass, bg.curvature, nx, ny); this.dispatch(pass, bg.curvatureFill, nx, ny);
   }
 
   /**
@@ -510,8 +524,7 @@ export class WebGPUSim implements Solver {
     this.encodeInterface(pass, this.steps % 2 === 1);
     this.encodeHeat(pass, this.steps % 2 === 1);
     const blobs = this.blobsOn;
-    if (blobs) this.encodeColourTension(pass);
-    else { this.encodeBodies(pass, bg.bodiesInit); this.dispatch(pass, bg.curvature, nx, ny); this.dispatch(pass, bg.curvatureFill, nx, ny); }
+    this.encodeTension(pass);
     this.encodeCoefficients(pass);
     for (let k = 0; k < 2; k++) {
       for (const m of (blobs ? bg.momentumBlobs : bg.momentum)[k]) this.dispatch(pass, m, nx + 1, ny + 1);
@@ -525,27 +538,17 @@ export class WebGPUSim implements Solver {
     if (blobs) bg.colours.forEach((c, k) => { if (this.blobs.active[k]) this.dispatch(pass, c.copy, nx, ny); });
   }
 
-  private encodeSmooth(pass: GPUComputePassEncoder, l: number, n: number, zeroGuess: boolean): void {
-    const L = this.levels[l], b = this.bg.levels[l];
-    for (let s = 0; s < n; s++) {
-      this.dispatch(pass, zeroGuess && s === 0 ? b.redZero : b.red, L.w, L.h);
-      this.dispatch(pass, b.black, L.w, L.h);
-    }
-  }
-
   private encodeVcycle(pass: GPUComputePassEncoder, l: number, zeroGuess: boolean): void {
-    const L = this.levels[l], b = this.bg.levels[l], p = this.p;
-    if (l === this.levels.length - 1) {
-      if (b.directSolve) this.dispatch(pass, b.directSolve, 1, 1);   // one workgroup
-      else this.encodeSmooth(pass, l, p.coarseSweeps, zeroGuess);
-      return;
+    const L = this.levels[l], b = this.bg.levels[l];
+    if (b.directSolve) this.dispatch(pass, b.directSolve, 1, 1);   // one workgroup
+    else if (b.red) for (let s = 0; s < this.p.coarseSweeps; s++) {
+      this.dispatch(pass, zeroGuess && s === 0 ? b.redZero! : b.red, L.w, L.h);
+      this.dispatch(pass, b.black!, L.w, L.h);
+    } else {
+      this.dispatch(pass, b.down![zeroGuess ? 0 : 1], L.w, L.h);
+      this.encodeVcycle(pass, l + 1, true);
+      this.dispatch(pass, b.up!, L.w, L.h);
     }
-    this.encodeSmooth(pass, l, p.preSmooth, zeroGuess);
-    const C = this.levels[l + 1];
-    this.dispatch(pass, b.restrict!, C.w, C.h);
-    this.encodeVcycle(pass, l + 1, true);
-    this.dispatch(pass, b.prolong!, L.w, L.h);
-    this.encodeSmooth(pass, l, p.postSmooth, false);
   }
 
   step(dt: number): void {
@@ -670,15 +673,15 @@ export class WebGPUSim implements Solver {
       overhead = Math.min(overhead, performance.now() - t0);
     }
     const vof = await time(ps => this.encodeInterface(ps, false));
-    const curvature = await time(ps => { this.encodeBodies(ps, bg.bodiesInit); this.dispatch(ps, bg.curvature, nx, ny); this.dispatch(ps, bg.curvatureFill, nx, ny); });
+    const curvature = await time(ps => this.encodeTension(ps));
     const coefficients = await time(ps => this.encodeCoefficients(ps));
-    const momentum = await time(ps => { for (const m of bg.momentum[0]) this.dispatch(ps, m, nx + 1, ny + 1); });
+    const momentum = await time(ps => { for (const m of (this.blobsOn ? bg.momentumBlobs : bg.momentum)[0]) this.dispatch(ps, m, nx + 1, ny + 1); });
     const vcycle = await time(ps => { this.dispatch(ps, bg.divergence, nx, ny); this.encodeVcycle(ps, 0, true); });
     const correction = await time(ps => this.dispatch(ps, bg.correct[0], nx + 1, ny + 1));
     const smoothPerLevel = [];
     for (let l = 0; l < this.levels.length - 1; l++) {
       const L = this.levels[l];
-      smoothPerLevel.push({ level: L.w + 'x' + L.h, msPerSweep: (await time(ps => this.encodeSmooth(ps, l, 1, false))).ms });
+      smoothPerLevel.push({ level: L.w + 'x' + L.h, msPerSweep: (await time(ps => { this.dispatch(ps, bg.levels[l].down![0], L.w, L.h); this.dispatch(ps, bg.levels[l].up!, L.w, L.h); })).ms / 4 });
     }
     const emptyPassUs = 1000 * (await time(ps => this.dispatch(ps, bg.reduce[bg.reduce.length - 1], 1, 1))).ms;
     const fullGridPassUs = 1000 * (await time(ps => this.dispatch(ps, bg.copyF, nx, ny))).ms;

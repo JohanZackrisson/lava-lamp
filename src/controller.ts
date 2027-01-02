@@ -319,6 +319,8 @@ export function restoreSnapshot(): void {
 
 const loop = {
   last: 0,
+  /** real time (s) not simulated yet: this frame's, and that of frames that could not step */
+  owed: 0,
   cap: 4,                 // max steps per frame (WebGL) or per batch (WebGPU)
   inflight: 0,            // WebGPU batches submitted but not finished
   frames: 0, fpsStart: 0, fpsFrames: 0,
@@ -428,10 +430,17 @@ function frame(now: number): void {
   try {
     const frameMs = now - loop.last;
     loop.last = now;
-    if (sim && settings.running && !hud.profiling && sortBlobs(sim)) {
-      const target = Math.min(0.05, frameMs / 1000) * settings.speed;   // at most 50 ms of real time per frame
-      const t0 = sim.time;
-      const n = sim instanceof WebGPUSim ? advanceWebGPU(sim, target) : advanceWebGL(sim, target, frameMs);
+    // Frames that wait for the blob bookkeeping or for the GPU do not step. The next one that does makes
+    // up for them, or the lamp would run slow on any GPU. At most 50 ms of real time per frame.
+    loop.owed = settings.running && !hud.profiling ? Math.min(0.05, loop.owed + frameMs / 1000) : 0;
+    const t0 = sim?.time ?? 0;
+    let n = 0;
+    if (sim && loop.owed > 0 && sortBlobs(sim)) {
+      const target = loop.owed * settings.speed;
+      n = sim instanceof WebGPUSim ? advanceWebGPU(sim, target) : advanceWebGL(sim, target, frameMs);
+      if (n > 0) loop.owed = 0;   // what the step limit left out is given up: the GPU cannot keep up
+    }
+    if (sim && settings.running && !hud.profiling) {
       loop.stepsAvg = 0.9 * loop.stepsAvg + 0.1 * n;
       loop.speedAvg = 0.9 * loop.speedAvg + 0.1 * (sim.time - t0) / Math.max(frameMs / 1000, 1e-3);
     }
