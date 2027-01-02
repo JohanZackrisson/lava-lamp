@@ -392,53 +392,73 @@ fn bodyBox(body: vec2f, c: vec2i, R: i32, m: i32) -> vec4i {
 }
 `;
 // SMALL_BODY rounds of growing every cell's ranges over its 3×3 neighbours, half of them in each of
-// two dispatches. A workgroup copies its 8×8 cells and BODY_ROUNDS more on every side into shared
+// two dispatches. A workgroup copies its BODY_TILE² cells and BODY_ROUNDS more on every side into shared
 // memory and does the rounds there, in a region that shrinks by a cell a round, so the result is the
-// one that whole-grid rounds give, without the cost of a dispatch for each. A LARGE range stays LARGE,
-// so tiles that hold nothing else are written at once (scan looks for them first).
-const BODY_ROUNDS = SMALL_BODY / 2, BODY_WINDOW = WORKGROUP + 2 * BODY_ROUNDS;
+// one that whole-grid rounds give, without the cost of a dispatch for each. There a range is a mask of
+// the columns (or rows) it spans, so the union of connected ranges is their bitwise or: 0 where the cell
+// is not of that kind, all ones for LARGE. A LARGE range stays LARGE, so tiles that hold nothing else
+// are written at once (scan looks for them first).
+const BODY_ROUNDS = SMALL_BODY / 2, BODY_TILE = 12, BODY_WINDOW = BODY_TILE + 2 * BODY_ROUNDS;   // window + 2·BODY_ROUNDS ≤ 32 bits
 const bodiesKernel = (bindings: Binding[], load: string, scan: string, unsettled: string, settled: string): Kernel => ({
-  bindings,
+  bindings, tile: BODY_TILE,
   src: BODIES + `
-const R = ${BODY_ROUNDS}; const W = ${BODY_WINDOW};
-var<workgroup> a: array<vec4f, ${BODY_WINDOW ** 2}>;
-var<workgroup> b: array<vec4f, ${BODY_WINDOW ** 2}>;
+const R = ${BODY_ROUNDS}; const W = ${BODY_WINDOW}; const CELLS = ${BODY_WINDOW ** 2}; const THREADS = 256;
+const ALL = 0xffffffffu;
+var<workgroup> a: array<vec4u, CELLS>;   // columns and rows of the wax body, columns and rows of the pocket
+var<workgroup> b: array<vec4u, CELLS>;
 var<workgroup> kinds: atomic<u32>;
 var<workgroup> seen: u32;
-fn grow(a: vec2f, b: vec2f) -> vec2f {
-  var x = unpackR(a.x); var y = unpackR(a.y); let u = unpackR(b.x); let v = unpackR(b.y);
-  x = vec2f(min(x.x, u.x), max(x.y, u.y)); y = vec2f(min(y.x, v.x), max(y.y, v.y));
-  return select(vec2f(packR(x), packR(y)), vec2f(LARGE), x.y - x.x >= f32(${SMALL_BODY}) || y.y - y.x >= f32(${SMALL_BODY}));
+// a packed range as a mask whose lowest bit is column (or row) low, and back
+fn toMask(r: f32, low: i32) -> u32 {
+  let v = vec2i(unpackR(r)) - low;
+  return ((2u << u32(v.y)) - 1u) & ~((1u << u32(v.x)) - 1u);
 }
-fn cell(k: i32, odd: bool) -> vec4f { if (odd) { return b[k]; } return a[k]; }
-fn grown(k: i32, odd: bool) -> vec4f {
-  var r = cell(k, odd);
-  if (!smallBody(r.xy) && !smallBody(r.zw)) { return r; }
-  for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
-    let m = k + dx + dy * W;
-    let n = cell(m, odd);   // cells outside the grid are of neither kind (-1)
-    if (r.x >= 0.0 && n.x >= 0.0) { let g = grow(r.xy, n.xy); r = vec4f(g, r.zw); }
-    if (r.z >= 0.0 && n.z >= 0.0) { let g = grow(r.zw, n.zw); r = vec4f(r.xy, g); }
-  } }
-  return r;
+fn masks(r: vec2f, low: vec2i) -> vec2u {
+  if (r.x < 0.0) { return vec2u(0u); }
+  if (r.x == LARGE) { return vec2u(ALL); }
+  return vec2u(toMask(r.x, low.x), toMask(r.y, low.y));
+}
+fn toRange(m: u32, low: i32) -> f32 { return packR(vec2f(f32(low + i32(firstTrailingBit(m))), f32(low + i32(firstLeadingBit(m))))); }
+fn ranges(m: vec2u, low: vec2i) -> vec2f {
+  if (m.x == 0u) { return vec2f(-1.0); }
+  if (m.x == ALL) { return vec2f(LARGE); }
+  return vec2f(toRange(m.x, low.x), toRange(m.y, low.y));
+}
+fn limited(own: vec2u, all: vec2u) -> vec2u {
+  let wide = any(countOneBits(all) > vec2u(${SMALL_BODY}u));
+  return select(select(all, vec2u(ALL), wide), vec2u(0u), own.x == 0u);
+}
+fn grown(k: i32, odd: bool) -> vec4u {
+  var own: vec4u; var m: vec4u;
+  if (odd) {
+    own = b[k];
+    m = own | b[k - 1] | b[k + 1] | b[k - W - 1] | b[k - W] | b[k - W + 1] | b[k + W - 1] | b[k + W] | b[k + W + 1];
+  } else {
+    own = a[k];
+    m = own | a[k - 1] | a[k + 1] | a[k - W - 1] | a[k - W] | a[k - W + 1] | a[k + W - 1] | a[k + W] | a[k + W + 1];
+  }
+  return vec4u(limited(own.xy, m.xy), limited(own.zw, m.zw));
 }
 ${load}
-@compute @workgroup_size(${WORKGROUP}, ${WORKGROUP})
-fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) li: u32) {
-  let org = vec2i(wg.xy) * ${WORKGROUP} - R; let at = vec2i(lid.xy) + R; let c = org + at;
-  let inside = c.x < grid.nx && c.y < grid.ny;
+@compute @workgroup_size(THREADS)
+fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  let t = i32(li); let nx = grid.nx;
+  let org = vec2i(wg.xy) * ${BODY_TILE} - R; let low = org - R;
+  let at = vec2i(t % ${BODY_TILE}, t / ${BODY_TILE}) + R; let c = org + at;   // this thread's cell of the tile, if any
+  let mine = t < ${BODY_TILE ** 2} && c.x < nx && c.y < grid.ny; let o = c.x + c.y * nx;
   ${scan}
   workgroupBarrier();
   if (li == 0u) { seen = atomicLoad(&kinds); }
   let kind = workgroupUniformLoad(&seen);
   if (${unsettled}) {
-    for (var k = i32(li); k < W * W; k += ${WORKGROUP ** 2}) {
+    for (var k = t; k < CELLS; k += THREADS) {
       let q = org + vec2i(k % W, k / W);
-      if (any(q < vec2i(0)) || q.x >= grid.nx || q.y >= grid.ny) { a[k] = vec4f(-1.0); } else { a[k] = loadCell(q); }
+      a[k] = vec4u(0u); b[k] = vec4u(0u);
+      if (all(q >= vec2i(0)) && q.x < nx && q.y < grid.ny) { let r = loadCell(q); a[k] = vec4u(masks(r.xy, low), masks(r.zw, low)); }
     }
     workgroupBarrier();
     for (var s = 0; s < R; s++) {
-      for (var k = i32(li); k < W * W; k += ${WORKGROUP ** 2}) {
+      for (var k = t; k < CELLS; k += THREADS) {
         let x = k % W; let y = k / W;
         if (min(x, y) <= s || max(x, y) >= W - 1 - s) { continue; }
         let g = grown(k, (s & 1) == 1);
@@ -446,8 +466,8 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) lid: vec
       }
       workgroupBarrier();
     }
-    if (inside) { Rout[c.x + c.y * grid.nx] = ${BODY_ROUNDS % 2 ? 'b' : 'a'}[at.x + at.y * W]; }
-  } else if (inside) { Rout[c.x + c.y * grid.nx] = ${settled}; }
+    if (mine) { let m = ${BODY_ROUNDS % 2 ? 'b' : 'a'}[at.x + at.y * W]; Rout[o] = vec4f(ranges(m.xy, low), ranges(m.zw, low)); }
+  } else if (mine) { Rout[o] = ${settled}; }
 }`,
 });
 // the first half, from the wax. In a tile of nothing but wax or nothing but liquid, and away from the
@@ -460,18 +480,18 @@ fn loadCell(c: vec2i) -> vec4f {
   return vec4f(select(vec2f(-1.0), r, f > 0.01), select(vec2f(-1.0), r, f < 0.99));
 }`, `
   var found = 0u;
-  for (var k = i32(li); k < W * W; k += ${WORKGROUP ** 2}) {
+  for (var k = t; k < CELLS; k += THREADS) {
     let q = org + vec2i(k % W, k / W);
-    if (any(q < vec2i(0)) || q.x >= grid.nx || q.y >= grid.ny) { found |= 4u; continue; }
-    let f = Fs[q.x + q.y * grid.nx];
+    if (any(q < vec2i(0)) || q.x >= nx || q.y >= grid.ny) { found |= 4u; continue; }
+    let f = Fs[q.x + q.y * nx];
     found |= select(0u, 1u, f > 0.01) | select(0u, 2u, f < 0.99);
   }
   atomicOr(&kinds, found);`, 'kind > 2u', 'select(vec4f(-1.0, -1.0, LARGE, LARGE), vec4f(LARGE, LARGE, -1.0, -1.0), kind == 1u)');
 // the other half, from the first
 KERNELS.bodiesStep = bodiesKernel([['grid', 'grid'], ['Rin', 'read4'], ['Rout', 'write4']], `
 fn loadCell(c: vec2i) -> vec4f { return Rin[c.x + c.y * grid.nx]; }`, `
-  if (inside) { let r = Rin[c.x + c.y * grid.nx]; if (smallBody(r.xy) || smallBody(r.zw)) { atomicOr(&kinds, 1u); } }`,
-'kind == 1u', 'Rin[c.x + c.y * grid.nx]');
+  if (mine) { let r = Rin[o]; if (smallBody(r.xy) || smallBody(r.zw)) { atomicOr(&kinds, 1u); } }`,
+'kind == 1u', 'Rin[o]');
 
 KERNELS.curvature = {
   bindings: [['grid', 'grid'], ['params', 'params'], ['Fs', 'read'], ['Ft', 'read'], ['Rs', 'read4'], ['Kout', 'write4']],
