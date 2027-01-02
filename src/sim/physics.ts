@@ -169,9 +169,6 @@ export const SMALL_BODY = 10;
  */
 export const SMALL_FIT = 5;
 export const SMALL_FIT_SIGMA = '2.5';
-/** Wax spreads on the bottom (bottomWetting) only where no other blob stands within this many cells (both
- *  engines' curvature kernels). 2 let the blobs still meet; 8 took over floor that was free. */
-export const FLOOR_REACH = 4;
 
 export const DEFAULTS: SimParams = {
   // container (m): width L, height H, and grid resolution (cells across the width)

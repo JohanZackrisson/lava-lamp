@@ -1,7 +1,8 @@
 // Small blobs on the floor, against the glass and against a bigger blob. With gravity and heat off
 // they must come to rest. They used to keep jumping, stirred by their own surface tension: a body on
 // the floor got the curvature fit meant for free ones, one leaning on another blob lost it, and two
-// blobs side by side were both pulled over the same floor.
+// blobs side by side were both pulled over the same floor. Two blobs near each other on the floor must
+// still be able to meet.
 import { describe, expect, it } from 'vitest';
 import { DEFAULTS, type SimParams, type SimState } from '../../src/sim';
 import { engines } from './engines';
@@ -53,5 +54,19 @@ describe.each(engines)('$name', ({ make, available }) => {
 
   it.skipIf(!available)('a small round blob stays calm between a bigger one and the glass', async () => {
     expect(await wander(corner('round'), 1, 3)).toBeLessThan(1);
+  }, 600_000);
+
+  it.skipIf(!available)('two flat blobs 8 cells apart on the floor spread until they meet, and merge', async () => {
+    // with gravity: they used to stop 5 cells apart for good
+    const s = corner('none', { g: 9.81, filmDrainage: 0.2, surfactant: 0 }), { F, C } = s.fields;
+    F.fill(0); C!.fill(0);
+    for (let j = 0; j < 6; j++) for (let i = 0; i < nx; i++) {
+      const k = i >= 7 && i < 21 ? 0 : i >= 29 && i < 43 ? 1 : -1;
+      if (k >= 0) F[j * nx + i] = C![k * n + j * nx + i] = 1;
+    }
+    const sim = await make({ ...s.params });
+    sim.loadState(s);
+    for (let k = 0; k < 20 && !sim.blobs.counts.merges; k++) { sim.advance(0.1, 100_000); await sim.labelBlobs(0.1); }
+    expect(sim.blobs.counts.merges).toBe(1);
   }, 600_000);
 });
